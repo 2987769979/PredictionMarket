@@ -23,7 +23,7 @@ const states: Record<string, Record<string, string>> = {
   messages: {
     queued: '排队中',
     leased: '投递中',
-    submitted: '已提交 / 显示',
+    submitted: '已提交 / 显示 / 受理',
     partial: '部分成功',
     failed: '失败',
     expired: '已过期',

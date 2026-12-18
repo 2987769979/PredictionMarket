@@ -261,8 +261,8 @@ watch(page, () => window.scrollTo(0, 0))
         <div class="flex">
           <span class="pill warn">仅通知</span
           ><span>{{
-            !state.desktop.native && !state.desktop.floating
-              ? '桌面通知已关闭'
+            !state.desktop.native && !state.desktop.floating && !state.pushplus.enabled
+              ? '所有通知已关闭'
               : state.policy.paused
                 ? '方向通知已暂停'
                 : '通知已启用'
@@ -442,6 +442,9 @@ watch(page, () => window.scrollTo(0, 0))
         </div>
         <div v-if="message.floating_status" class="kv">
           桌面悬浮窗<b>{{ message.floating_result || '正在投递' }}</b>
+        </div>
+        <div v-if="message.pushplus_status" class="kv">
+          微信推送<b>{{ message.pushplus_result || '正在投递' }}</b>
         </div>
       </template>
     </el-dialog>

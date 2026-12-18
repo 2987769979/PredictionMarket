@@ -24,6 +24,8 @@ builder.Services.AddRateLimiter(o =>
 });
 builder.Services.AddSignalR();
 builder.Services.AddHostedService<LiveUpdates>();
+// 独立的本机进程负责微信投递。隔离验证库只允许测试程序通过模拟 HTTP 处理器消费。
+if (!Store.Validation) builder.Services.AddHostedService<PushPlusService>();
 var app = builder.Build();
 // 只接受本机请求，禁止 DNS 重绑定及跨站控制台操作。
 app.Use(async (ctx, next) =>
@@ -140,9 +142,32 @@ api.MapPost("/desktop", (DesktopSettings options) =>
     tx.Commit();
     return options;
 });
-// 明确标记的本机测试，可选指定通道；未指定时按已保存开关投递。
+// 单独写入微信配置。接口、审计及状态快照都不返回令牌。
+api.MapPost("/pushplus", (PushPlusChange input) =>
+{
+    using var db = Store.Open();
+    using var tx = db.BeginTransaction();
+    var next = PushPlusSettings.Load(db, tx, editing: true).Change(input.Action, input.Token);
+    next.Save(db, tx);
+    tx.Commit();
+    return next.Status();
+});
+// 管理员主动发起的单次微信测试，不受托盘状态影响，不会开启自动推送。
+api.MapPost("/pushplus/test", () =>
+{
+    using var db = Store.Open();
+    if (long.TryParse(db.Get("clock"), out var offset)) Engine.Sync(offset);
+    var now = Engine.Now;
+    if (!QueueStore.Enqueue(db, null, "test", now, now + 60000, "Signal Lab · 微信推送测试",
+        $"这是一条微信通道测试消息，不代表行情预测。\n北京时间 {DateTimeOffset.FromUnixTimeMilliseconds(now).ToOffset(TimeSpan.FromHours(8)):yyyy-MM-dd HH:mm:ss}",
+        PushPlusSettings.Channel))
+        throw new ArgumentException("请先保存 PushPlus 令牌");
+    return new { id = db.ExecuteScalar<long>("SELECT LAST_INSERT_ID()") };
+});
+// 明确标记的本机测试，未指定时只测试启用的桌面通道。
 api.MapPost("/test", (string? channel) =>
 {
+    if (channel is not (null or "native" or "floating")) throw new ArgumentException("未知桌面通知方式");
     using var db = Store.Open();
     if (long.TryParse(db.Get("clock"), out var offset)) Engine.Sync(offset);
     var now = Engine.Now;
@@ -162,6 +187,12 @@ api.MapGet("/market", () => Results.Ok(new { connected = false, vendor = "币安
 app.Run();
 
 record Login(string Password, bool Create);
+// 使用普通类，避免 record 的默认 ToString 输出敏感字段。
+sealed class PushPlusChange
+{
+    public string Action { get; init; } = "";
+    public string? Token { get; init; }
+}
 record Draft(int Sid, Rule Rule);
 record Switch(bool? Active, bool? Notify);
 /// <summary>已认证浏览器接收刷新事件的连接端点。</summary>
@@ -207,6 +238,7 @@ static class Dashboard
             decision,
             policy = Policy.Load(db),
             desktop = DesktopSettings.Load(db),
+            pushplus = PushPlusSettings.Load(db).Status(),
             queue = db.ExecuteScalar<int>("SELECT COUNT(*) FROM outbox WHERE status IN ('queued','leased')"),
             mysql = db.ServerVersion
         };

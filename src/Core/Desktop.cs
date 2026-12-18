@@ -44,7 +44,10 @@ public sealed class DesktopMessage
     public string DetailsUrl => $"http://127.0.0.1:{(Store.Validation ? 5289 : 5288)}/#message/{Id}";
 
     /// <summary>重新读取开关，避免关闭、暂停或过期后才从队列里弹出。</summary>
-    public bool Allowed(DesktopSettings options, Policy policy) => options.Enabled(Channel) && Kind switch
+    public bool Allowed(DesktopSettings options, Policy policy) => options.Enabled(Channel) && Permitted(policy);
+
+    /// <summary>微信和桌面共用业务资格，暂停方向时结算和独立测试仍可投递。</summary>
+    public bool Permitted(Policy policy) => Kind switch
     {
         "signal" => !policy.Paused,
         "settle" => policy.Settle,
@@ -62,7 +65,7 @@ public static class QueueStore
     {
         using var own = tx == null ? db.BeginTransaction() : null;
         tx ??= own!;
-        var selected = DesktopSettings.Load(db, tx).Targets(channel);
+        var selected = Targets(DesktopSettings.Load(db, tx), PushPlusSettings.Load(db, tx), kind, channel);
         if (selected.Length == 0) return false;
         var key = $"{kind}:{Engine.Symbol}:{Engine.Step}:{target}";
         var now = Engine.Now;
@@ -82,19 +85,30 @@ public static class QueueStore
         return true;
     }
 
-    /// <summary>领取单通道。优先发预测，同一消息优先 Windows，以便悬浮窗避免重复响铃。</summary>
-    public static DesktopMessage? Claim(MySqlConnection db)
+    /// <summary>正式消息按独立开关分发，桌面测试不向外部发送，微信测试必须明确指定。</summary>
+    public static string[] Targets(DesktopSettings desktop, PushPlusSettings push, string kind, string? channel = null)
+    {
+        if (channel == PushPlusSettings.Channel)
+            return push.Accepts(kind) ? [PushPlusSettings.Channel] : [];
+        var local = desktop.Targets(channel);
+        return kind != "test" && channel == null && push.Accepts(kind) ? [.. local, PushPlusSettings.Channel] : local;
+    }
+
+    /// <summary>托盘和微信后台各领自己的任务。只有已成功的桌面提示才会抑制第二次本机响铃。</summary>
+    public static DesktopMessage? Claim(MySqlConnection db, bool pushPlus = false)
     {
         long now = Engine.Now;
         using var tx = db.BeginTransaction();
         var item = db.QueryFirstOrDefault<DesktopMessage>("""
             SELECT o.id,o.kind,o.target,o.expires,o.title,o.body,d.channel,d.attempts+1 AS Attempt,
-                   o.submitted IS NOT NULL AS AlreadySounded
+                   EXISTS(SELECT 1 FROM desktop_delivery sound WHERE sound.message_id=o.id
+                     AND sound.channel IN ('native','floating') AND sound.status='submitted') AS AlreadySounded
             FROM desktop_delivery d JOIN outbox o ON o.id=d.message_id
             WHERE o.status='queued' AND o.expires>@now AND d.next_at<=@now
+            AND IF(@pushPlus, d.channel='pushplus', d.channel IN ('native','floating'))
             AND (d.status='queued' OR (d.status='leased' AND d.lease_until<=@now))
             ORDER BY o.kind='signal' DESC,o.id,d.channel='native' DESC LIMIT 1 FOR UPDATE SKIP LOCKED
-            """, new { now }, tx);
+            """, new { now, pushPlus }, tx);
         if (item != null)
             db.Execute("""
                 UPDATE desktop_delivery SET status='leased',attempts=@attempt,updated=@now,lease_until=@lease
@@ -112,6 +126,8 @@ public static class QueueStore
         if (status == "failed" && item.Attempt <= retries && retry < item.Expires) status = "queued";
         if (result.Length > 140) result = result[..140];
         using var tx = db.BeginTransaction();
+        // 两个独立进程可同时完成同一消息，先锁定父行，再更新通道和汇总状态。
+        db.ExecuteScalar<long>("SELECT id FROM outbox WHERE id=@id FOR UPDATE", new { item.Id }, tx);
         var changed = db.Execute("""
             UPDATE desktop_delivery SET status=@status,result=@result,updated=@now,next_at=@retry,lease_until=0
             WHERE message_id=@id AND channel=@channel AND status='leased' AND attempts=@attempt
@@ -143,10 +159,10 @@ public static class QueueStore
     }
 
     /// <summary>取消已停用通道、暂停的方向消息或超时任务，已成功的投递状态不会丢失。</summary>
-    public static void Cancel(MySqlConnection db, MySqlTransaction tx, DesktopSettings? off = null, bool pause = false, bool expired = false)
+    public static void Cancel(MySqlConnection db, MySqlTransaction tx, DesktopSettings? off = null, bool pause = false, bool expired = false, bool pushPlus = false)
     {
         var now = Engine.Now;
-        var filter = expired ? "o.expires<=@now" : pause ? "o.kind='signal'" :
+        var filter = expired ? "o.expires<=@now" : pause ? "o.kind='signal'" : pushPlus ? "d.channel='pushplus'" :
             "((d.channel='native' AND @native=0) OR (d.channel='floating' AND @floating=0))";
         var args = new { now, native = off?.Native ?? true, floating = off?.Floating ?? true };
         var ids = db.Query<long>($"""

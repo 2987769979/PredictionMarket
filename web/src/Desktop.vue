@@ -136,14 +136,14 @@ async function test(channel?: 'native' | 'floating') {
         >
         <small>{{
           !enabled
-            ? '两种通知均已关闭，行情采集和信号记录继续运行。'
+            ? '桌面通知已关闭，微信推送由下方开关独立控制。'
             : !online
               ? '请启动本机桌面托盘后再测试。'
               : '同一条消息只请求一次提示音。'
         }}</small>
       </div>
       <button class="primary" :disabled="busy || !online || !enabled" @click="test()">
-        <Send />测试已开启的通知
+        <Send />测试已开启的桌面通知
       </button>
     </div>
   </section>

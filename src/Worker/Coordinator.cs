@@ -110,7 +110,7 @@ public sealed class Coordinator(ILogger<Coordinator> logger) : BackgroundService
         var names = string.Join("、", hits.Where(x => x.Notify).Select(x => $"{x.Name} v{x.Rev} {(x.Direction == 2 ? "双向" : x.Direction == 1 ? "涨" : "跌")} {x.Accuracy:P1}({x.Samples})"));
         var body = $"{Engine.Window(target)} 北京时间 · 永续代理\n{names}\nR {frame.Values["r"]:0.00}  RSI {frame.Values["rsi"]:0.0}  ATR {frame.Values["atr"]:0.00}%";
         var send = reason == "已入队" && QueueStore.Enqueue(db, tx, "signal", target, expires, "BTCUSDT · " + direction, body);
-        if (!send && reason == "已入队") reason = "桌面通知已关闭";
+        if (!send && reason == "已入队") reason = "所有通知方式已关闭";
         var snapshot = Store.Pack(new { frame, skipped, version = 1, received = fut[^1].Received });
         db.Execute("INSERT INTO decisions(symbol,period_ms,target,decided,snapshot,hits,reason,body,notified) VALUES(@sym,@ms,@target,@decision,@snapshot,@json,@reason,@body,@send)",
             new { sym, ms, target, decision, snapshot, json = Store.Pack(hits), reason, body, send }, tx);

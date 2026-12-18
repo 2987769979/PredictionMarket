@@ -3,6 +3,7 @@ import { computed, ref, onMounted, onUnmounted, nextTick } from 'vue'
 import { ElMessage } from 'element-plus'
 import { Save, Plus } from 'lucide-vue-next'
 import Desktop from './Desktop.vue'
+import PushPlus from './PushPlus.vue'
 import RemoteList from './RemoteList.vue'
 import Pager from './Pager.vue'
 import SearchBox from './SearchBox.vue'
@@ -76,9 +77,10 @@ async function save() {
   ElMessage.success('配置已保存')
 }
 /** 区分旧版记录、未选中的通道和已实际执行的投递。 */
-function channelStatus(r: Data, channel: 'native' | 'floating') {
+function channelStatus(r: Data, channel: 'native' | 'floating' | 'pushplus') {
   const status = r[channel + '_status']
   if (!status) return '—'
+  if (channel === 'pushplus' && status === 'submitted') return 'PushPlus 已受理'
   if (status === 'submitted') return channel === 'native' ? '已提交 Windows' : '已显示'
   return delivery[status] || status
 }
@@ -209,6 +211,7 @@ const snapshot = computed(() => (detail.value ? JSON.parse(detail.value.snapshot
   </section>
   <template v-if="page === 5">
     <Desktop @tested="messages?.search()" />
+    <PushPlus @tested="messages?.search()" />
     <section class="card">
       <h3>信号触发规则</h3>
       <div class="flex wrap">
@@ -269,6 +272,7 @@ const snapshot = computed(() => (detail.value ? JSON.parse(detail.value.snapshot
               <th>通知内容</th>
               <th>系统通知</th>
               <th>悬浮窗</th>
+              <th>微信推送</th>
             </tr>
           </thead>
           <tbody>
@@ -279,11 +283,11 @@ const snapshot = computed(() => (detail.value ? JSON.parse(detail.value.snapshot
                 <b>{{ r.title }}</b
                 ><small class="message">{{ r.body }}</small>
               </td>
-              <td v-if="!r.native_status && !r.floating_status" colspan="2">
+              <td v-if="!r.native_status && !r.floating_status && !r.pushplus_status" colspan="3">
                 旧版气泡 · {{ delivery[r.status] }}<small v-if="r.status === 'failed'">{{ r.result }}</small>
               </td>
               <template v-else>
-                <td v-for="channel in ['native', 'floating'] as const" :key="channel">
+                <td v-for="channel in ['native', 'floating', 'pushplus'] as const" :key="channel">
                   <span
                     :class="{
                       up: r[channel + '_status'] === 'submitted',
@@ -301,7 +305,7 @@ const snapshot = computed(() => (detail.value ? JSON.parse(detail.value.snapshot
       </RemoteList>
       <p class="hint">
         状态可匹配整条消息或其中一种投递方式。“—”表示未使用该方式。系统通知受 Windows
-        通知权限和勿扰设置影响，投递结果不代表已读。
+        通知权限和勿扰设置影响。PushPlus 异步投递，已受理不代表微信已送达。
       </p>
     </section>
   </template>
@@ -309,8 +313,8 @@ const snapshot = computed(() => (detail.value ? JSON.parse(detail.value.snapshot
     <div class="between">
       <h3>时间与频率</h3>
       <span class="pill" :class="state.policy.paused ? 'warn' : 'ok'">{{
-        !state.desktop.native && !state.desktop.floating
-          ? '桌面通知已关闭'
+        !state.desktop.native && !state.desktop.floating && !state.pushplus.enabled
+          ? '所有通知已关闭'
           : state.policy.paused
             ? '方向通知已暂停'
             : '通知已启用'

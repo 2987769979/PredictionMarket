@@ -40,20 +40,23 @@ static class Lists
             AND (@q='' OR LOCATE(@q,d.reason)>0 OR LOCATE(LOWER(@q),LOWER(v.definition->>'$.name'))>0))
         """, 50);
 
-    /// <summary>按业务消息分页，支持系统通知和悬浮窗的单独投递状态查询。</summary>
+    /// <summary>按业务消息分页，支持系统通知、悬浮窗和微信的独立投递结果。</summary>
     public static object Messages([AsParameters] ListQuery query) => Read(query, """
         o.*,n.status native_status,n.result native_result,n.attempts native_attempts,
         f.status floating_status,f.result floating_result,f.attempts floating_attempts,
-        CASE WHEN n.channel IS NULL AND f.channel IS NULL THEN
+        p.status pushplus_status,p.result pushplus_result,p.attempts pushplus_attempts,
+        CASE WHEN n.channel IS NULL AND f.channel IS NULL AND p.channel IS NULL THEN
         (SELECT result FROM delivery_log WHERE message_id=o.id ORDER BY id DESC LIMIT 1) END AS result
         """, """
         outbox o
         LEFT JOIN desktop_delivery n ON n.message_id=o.id AND n.channel='native'
         LEFT JOIN desktop_delivery f ON f.message_id=o.id AND f.channel='floating'
+        LEFT JOIN desktop_delivery p ON p.message_id=o.id AND p.channel='pushplus'
         """, "o.created", "o.id", """
         (@id IS NULL OR o.id=@id) AND (@kind='' OR o.kind=@kind)
-        AND (@status='' OR o.status=@status OR n.status=@status OR f.status=@status)
-        AND (@q='' OR LOCATE(LOWER(@q),LOWER(CONCAT_WS(' ',o.title,o.body,n.result,f.result)))>0)
+        AND (@status='' OR o.status=@status OR n.status=@status OR f.status=@status OR p.status=@status)
+        AND (@q='' OR LOCATE(LOWER(@q),LOWER(CONCAT_WS(' ',o.title,o.body,n.result,f.result,p.result,
+          IF(p.channel IS NOT NULL,'微信 PushPlus',NULL))))>0)
         """);
 
     /// <summary>读取符合当前分类、事件文本和北京时间范围的日志。</summary>
