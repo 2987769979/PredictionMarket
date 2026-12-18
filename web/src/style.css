@@ -1,0 +1,609 @@
+/* 桌面控制台与表单共享配色、字号和输入状态。 */
+:root {
+  font:
+    14px/1.55 'Segoe UI',
+    'Microsoft YaHei',
+    sans-serif;
+  color: #172d42;
+  background: #f4f7fa;
+  --line: #e1e8ee;
+  --main: #087e79;
+  --el-color-primary: var(--main);
+  --el-border-radius-base: 6px;
+  --el-component-size: 36px;
+}
+* {
+  box-sizing: border-box;
+}
+body {
+  min-width: 1120px;
+  margin: 0;
+}
+svg {
+  width: 16px;
+  height: 16px;
+  vertical-align: middle;
+  flex-shrink: 0;
+}
+button,
+input,
+select {
+  font: inherit;
+  border: 1px solid #d5dfe7;
+  border-radius: 6px;
+  color: inherit;
+  background: white;
+  padding: 7px 12px;
+  outline-color: var(--main);
+}
+input:not([type='checkbox']),
+select {
+  height: 36px;
+  max-width: 100%;
+}
+input[type='checkbox'] {
+  accent-color: var(--main);
+}
+button {
+  font-size: 13px;
+  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+button:hover,
+button.selected {
+  background: #ecf8f6;
+  color: var(--main);
+  border-color: #77bbb7;
+}
+button.primary {
+  background: var(--main);
+  border-color: var(--main);
+  color: white;
+}
+button.primary:hover {
+  background: #046460;
+}
+button.danger,
+.down {
+  color: #bb4153;
+}
+button.danger {
+  border-color: #f0c7cf;
+}
+button:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+small,
+.hint {
+  display: block;
+  color: #74869a;
+  font-size: 12px;
+  font-weight: 400;
+}
+small a {
+  color: inherit;
+}
+h1,
+h2,
+h3,
+h4,
+p {
+  margin: 0;
+}
+h1 {
+  font-size: 26px;
+  line-height: 1.4;
+  margin-bottom: 4px;
+}
+h3 {
+  font-size: 16px;
+  display: flex;
+  gap: 12px;
+  align-items: center;
+}
+h4 {
+  margin: 16px 0 5px;
+}
+.hint {
+  line-height: 1.8;
+  margin: 12px 0;
+}
+label {
+  display: block;
+  color: #5c7086;
+  font-size: 13px;
+}
+label > input:not([type='checkbox']),
+label > select {
+  display: block;
+  width: 100%;
+  margin-top: 5px;
+  color: #1c3144;
+}
+.el-input__inner,
+.el-select__input {
+  padding: 0 !important;
+  height: auto !important;
+  background: transparent;
+  border: none;
+}
+.el-dialog {
+  border-radius: 12px;
+  --el-dialog-padding-primary: 24px;
+}
+.el-select__wrapper {
+  min-height: 36px;
+}
+.flex,
+.between {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.between {
+  justify-content: space-between;
+}
+.wrap {
+  flex-wrap: wrap;
+  align-items: flex-end;
+  margin: 14px 0;
+}
+/* 多条件查询在桌面窄窗口下按整组换行，日期范围保持在一起。 */
+.filters {
+  margin: 14px 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 9px;
+  align-items: center;
+  font-size: 13px;
+}
+.filters select,
+.dates input {
+  font-size: 13px;
+  padding: 5px 8px;
+}
+.dates input {
+  width: 140px;
+}
+.filters .el-select {
+  max-width: 235px;
+}
+.filters .el-select__wrapper {
+  min-height: 36px;
+}
+.filters button {
+  min-height: 36px;
+}
+.filters .el-select .el-select__input {
+  height: auto;
+}
+.filters select {
+  max-width: 220px;
+}
+.filters button.selected {
+  font-weight: 600;
+}
+.nowrap {
+  white-space: nowrap;
+}
+.numeric {
+  font-variant-numeric: tabular-nums;
+}
+.grow {
+  flex: 1;
+  min-width: 220px;
+}
+.grow small {
+  margin-bottom: 5px;
+}
+.up {
+  color: #10876c;
+}
+.pill {
+  display: inline-block;
+  padding: 3px 9px;
+  border-radius: 5px;
+  font-size: 12px;
+  color: #5a7086;
+  background: #edf2f7;
+  white-space: nowrap;
+}
+.ok {
+  color: var(--main);
+  background: #e5f6f2;
+}
+.warn {
+  background: #fff4df;
+  color: #976015;
+}
+.bad {
+  background: #ffedf0;
+  color: #ba4155;
+}
+/* 深色导航常驻左侧，数据区根据桌面窗口宽度排布。 */
+aside {
+  width: 213px;
+  background: #12283b;
+  position: fixed;
+  inset: 0 auto 0 0;
+  display: flex;
+  flex-direction: column;
+  padding: 25px 14px;
+  color: #b7c9d9;
+  overflow: auto;
+}
+.brand {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin: 0 8px 20px;
+}
+.brand b {
+  font-size: 20px;
+  white-space: nowrap;
+  color: white;
+  letter-spacing: 0.1px;
+}
+.brand small {
+  font-size: 11px;
+  color: #92afc4;
+}
+.logo {
+  display: grid;
+  place-items: center;
+  border-radius: 10px;
+  width: 40px;
+  height: 40px;
+  background: #0fa49c;
+  color: white;
+}
+.logo svg {
+  width: 25px;
+  height: 25px;
+}
+.group {
+  font-size: 10px;
+  color: #8da6ba;
+  letter-spacing: 1.2px;
+  padding: 22px 12px 9px;
+}
+button.nav {
+  background: none;
+  color: inherit;
+  border: none;
+  justify-content: flex-start;
+  gap: 13px;
+  padding: 13px;
+  font-size: 14px;
+  margin: 2px 0;
+}
+.nav svg {
+  width: 18px;
+  height: 18px;
+}
+.nav small {
+  color: #96abbf;
+  font-size: 11px;
+}
+.nav.active,
+.nav:hover {
+  background: #23465b;
+  color: white;
+}
+.nav.active {
+  box-shadow: inset 3px 0 #1cc3ae;
+}
+aside > footer {
+  margin-top: auto;
+  border-top: 1px solid #304b60;
+  padding: 19px 12px 2px;
+  font-size: 13px;
+}
+aside > footer small {
+  color: #a1b5c7;
+  margin-top: 8px;
+}
+aside > footer i {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #cb7851;
+  margin-right: 4px;
+}
+aside > footer i.online {
+  background: #13c094;
+}
+main {
+  margin-left: 213px;
+}
+main > header {
+  padding: 0 27px;
+  background: white;
+  border-bottom: 1px solid var(--line);
+  height: 66px;
+}
+main > header span {
+  color: #667e93;
+  font-size: 13px;
+}
+.content {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  max-width: 1700px;
+  margin: auto;
+  padding: 24px 28px 32px;
+}
+.grid,
+.grid3,
+.stats {
+  display: grid;
+  gap: 16px;
+  grid-template-columns: minmax(0, 1.95fr) minmax(300px, 1fr);
+}
+.stats {
+  grid-template-columns: repeat(4, 1fr);
+}
+.grid3 {
+  grid-template-columns: repeat(3, 1fr);
+  margin: 18px 0;
+}
+/* 概览卡片等高排布，长策略名称可换行。 */
+.signal-cards {
+  display: grid;
+  gap: 10px;
+  grid-template-columns: repeat(auto-fit, minmax(158px, 1fr));
+}
+.signal-cards .box {
+  padding: 12px;
+  overflow-wrap: anywhere;
+}
+.card,
+.box {
+  background: white;
+  border: 1px solid var(--line);
+  border-radius: 11px;
+  padding: 19px 21px;
+  box-shadow: 0 2px 4px #182b4003;
+  min-width: 0;
+  overflow: auto;
+}
+.card > .between:first-child {
+  margin-bottom: 12px;
+}
+.card > p {
+  margin: 14px 0;
+}
+.box {
+  padding: 16px 19px;
+  flex: 1;
+}
+.box strong {
+  display: block;
+  font-size: clamp(19px, 1.72vw, 28px);
+  margin: 6px 0;
+  letter-spacing: -0.6px;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.box span {
+  font-size: 12px;
+}
+.box span:not(.up, .down) {
+  color: #75899e;
+}
+.notice {
+  background: #e9f4f6;
+  border: 1px solid #d7e8ef;
+  border-radius: 7px;
+  color: #376777;
+  padding: 10px 15px;
+  font-size: 13px;
+}
+.alert {
+  background: #fff7ea;
+  border-color: #f2e3ca;
+  color: #936518;
+}
+.kv {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  border-bottom: 1px solid #eef1f6;
+  font-size: 13px;
+  padding: 12px 0;
+}
+.kv b {
+  font-size: 15px;
+}
+.kv:last-child {
+  border: 0;
+}
+.legend {
+  font-size: 12px;
+  margin-bottom: 5px;
+  gap: 18px;
+}
+.chart {
+  height: 251px;
+}
+.empty {
+  text-align: center;
+  padding: 42px 8px;
+  color: #7f90a1;
+}
+.empty p {
+  margin: 10px auto 5px;
+}
+.empty svg {
+  width: 30px;
+  height: 30px;
+  color: #92aaba;
+}
+table {
+  border-collapse: collapse;
+  width: 100%;
+  text-align: left;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+th {
+  background: #f5f8fb;
+  color: #61768a;
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+th,
+td {
+  padding: 11px 12px;
+  border-bottom: 1px solid #edf1f5;
+}
+td small {
+  font-size: 11px;
+  margin-top: 3px;
+}
+td button,
+.notice button {
+  padding: 5px 9px;
+  font-size: 12px;
+}
+tr:hover td {
+  background: #f9fcfc;
+}
+.tree {
+  padding: 12px;
+  background: #f7fafc;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  flex: 1;
+  overflow: auto;
+  margin: 8px 0;
+}
+.tree .tree {
+  background: white;
+  border-left: 3px solid #55aba4;
+}
+.condition {
+  margin: 9px 0;
+  flex-wrap: wrap;
+}
+.condition input {
+  width: 100px;
+}
+.tiny {
+  font-size: 12px;
+}
+.tiny input {
+  width: 70px;
+  padding: 6px;
+}
+.message {
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+}
+/* 本机管理员首次设置与登录。 */
+.login {
+  min-height: 100vh;
+  display: grid;
+  place-content: center;
+  background-color: #11283b;
+  background-image: radial-gradient(ellipse at 20% 20%, #1a4756, transparent 60%);
+}
+.loginCard {
+  background: white;
+  padding: 42px;
+  width: 425px;
+  border-radius: 16px;
+  box-shadow: 0 22px 60px #00142444;
+}
+.loginCard .brand {
+  margin: 0 0 30px;
+}
+.loginCard .brand b {
+  color: #183047;
+}
+.loginCard h1 {
+  font-size: 23px;
+}
+.loginCard p {
+  color: #62758a;
+  margin: 8px 0 22px;
+  font-size: 13px;
+}
+.loginCard label {
+  margin: 14px 0;
+}
+.loginCard input:not([type='checkbox']) {
+  height: 42px;
+}
+.loginCard input:read-only {
+  background: #f3f6f9;
+}
+.loginCard button {
+  width: 100%;
+  height: 42px;
+  margin: 12px auto 22px;
+}
+.loginCard > small {
+  text-align: center;
+}
+@media (max-width: 1300px) {
+  aside {
+    width: 186px;
+    padding: 22px 10px;
+  }
+  aside .brand {
+    gap: 9px;
+    margin-inline: 4px;
+  }
+  aside .brand b {
+    font-size: 18px;
+  }
+  main {
+    margin-left: 186px;
+  }
+  .content {
+    padding: 18px;
+    gap: 14px;
+  }
+  .grid,
+  .stats {
+    gap: 12px;
+  }
+  .card,
+  .box {
+    padding: 14px;
+  }
+  th,
+  td {
+    padding: 9px 7px;
+  }
+  .flex {
+    gap: 7px;
+  }
+}
+@media (max-height: 800px) {
+  aside {
+    padding-block: 16px;
+  }
+  aside .brand {
+    margin-bottom: 9px;
+  }
+  aside .group {
+    padding-block: 14px 6px;
+  }
+  button.nav {
+    padding-block: 10px;
+  }
+  aside > footer {
+    padding-top: 12px;
+  }
+}

@@ -1,0 +1,13 @@
+bin/
+obj/
+.vs/
+node_modules/
+dist/
+.local/
+*.user
+*.log
+src/Api/wwwroot/
+artifacts/
+.env
+*.csv
+TestResults/
