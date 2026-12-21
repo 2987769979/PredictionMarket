@@ -26,14 +26,42 @@ public sealed class PushPlusTests
     }
 
     /// <summary>测试环境用的时效内消息，通道为 PushPlus。</summary>
-    private static DesktopMessage Message(string kind = "signal", long? expires = null) => new()
+    private static DesktopMessage Message(string kind = "signal", long? expires = null, string title = "测试") => new()
     {
         Kind = kind,
         Channel = "pushplus",
         Expires = expires ?? Engine.Now + 60000,
-        Title = "测试",
+        Title = title,
         Body = "测试内容 & 中文"
     };
+
+    /// <summary>直接核对微信请求中的标题，旧策略、分级提醒和重试均不改写共享消息或正文。</summary>
+    [Theory]
+    [InlineData("signal", "BTCUSDT · 预测涨", "预测涨")]
+    [InlineData("signal", "【普通提醒】BTCUSDT · 预测跌", "预测跌")]
+    [InlineData("signal", "【重点提醒】BTCUSDT · 预测涨", "预测涨")]
+    [InlineData("signal", "BTCUSDT · ⚠ 涨跌冲突", "⚠ 涨跌冲突")]
+    [InlineData("settle", "BTCUSDT · 结算下跌", "结算下跌")]
+    [InlineData("settle", "【普通提醒】BTCUSDT · 结算上涨", "结算上涨")]
+    [InlineData("settle", "【重点提醒】BTCUSDT · 结算平局", "结算平局")]
+    [InlineData("signal", "预测跌", "预测跌")]
+    [InlineData("test", "Signal Lab · 微信推送测试", "Signal Lab · 微信推送测试")]
+    [InlineData("health", "Signal Lab · 数据源异常", "Signal Lab · 数据源异常")]
+    public async Task 仅精简微信预测和结算标题(string kind, string original, string expected)
+    {
+        var fake = new FakeHttp(200);
+        using var http = new HttpClient(fake);
+        var client = new PushPlusClient(http);
+        var settings = new PushPlusSettings().Change("save", Demo).Change("enable");
+        var message = Message(kind, title: original);
+        for (int attempt = 0; attempt < 2; attempt++)
+        {
+            await client.SendAsync(message, settings, default);
+            Assert.Equal(expected, fake.Payload.GetProperty("title").GetString());
+            Assert.Equal(PushPlusClient.Content(message), fake.Payload.GetProperty("content").GetString());
+            Assert.Equal(original, message.Title);
+        }
+    }
 
     /// <summary>令牌加密、状态脱敏、替换后恢复默认关闭，清除后禁止自动投递。</summary>
     [Fact]
@@ -80,8 +108,8 @@ public sealed class PushPlusTests
     [InlineData(905, "failed", false, true)]
     [InlineData(999, "failed", false, false)]
     [InlineData(500, "failed", true, false)]
-    [InlineData(0, "failed", false, false)]
-    [InlineData(-1, "failed", false, false)]
+    [InlineData(0, "unknown", true, false)]
+    [InlineData(-1, "unknown", true, false)]
     [InlineData(-2, "failed", true, false)]
     public async Task 平台受理与失败分类(int code, string expected, bool retry, bool suspend)
     {
@@ -94,6 +122,7 @@ public sealed class PushPlusTests
         Assert.Equal(retry, result.Retry);
         Assert.Equal(suspend, result.Suspend);
         Assert.DoesNotContain(Demo, result.Detail);
+        Assert.Null(result.ShortCode);
         Assert.Equal(Demo, fake.Payload.GetProperty("token").GetString());
         Assert.Equal("wechat", fake.Payload.GetProperty("channel").GetString());
         Assert.Equal("txt", fake.Payload.GetProperty("template").GetString());

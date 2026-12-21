@@ -1,8 +1,21 @@
 import { ref, reactive } from 'vue'
 import { ElMessage } from 'element-plus'
 export type Data = Record<string, any>
+/** 币安受理、实际成交和官方结算独立展示。 */
+export const orderStates: Record<string, string> = {
+  paper: '模拟待结算', submitting: '正在提交', submitted: '已受理', filled: '已成交',
+  unfilled: '未成交', unknown: '待核对', reviewed: '已人工核对', settled: '已结算',
+}
 export type Tree = { key: string; op: string; value: number; upper?: number; children?: Tree[] }
 export type Rule = { name: string; regime: string; up: Tree; down: Tree }
+/** 固定 ID 与中文名称分离，历史任务和实时报告共用这些标签。 */
+export const r2Groups: Record<string,string> = {
+  R0: '原版方向', V2_CORE: '精选条件', D_RANGE: '震荡放量', J_SPOT: '现货确认',
+}
+export const r2Levels: Record<string,string> = {
+  HIGH: '重点提醒', NORMAL: '普通提醒', LOG_ONLY: '仅记录', MUTED: '通知未开启',
+  NONE: '未触发', INVALID: '数据异常', CONFLICT: '方向冲突',
+}
 export const metrics: Record<string, string> = {
   r: '合约主动买卖比',
   boll: 'BOLL %B (20,2)',
@@ -23,6 +36,14 @@ export const state = ref<Data>({})
 export const versions = ref<Data[]>([])
 export const page = ref(0)
 export const selectedRun = ref(0)
+/** 诊断与参数对比的单次跳转参数，避免覆盖普通回测的版本选择。 */
+export const diagnosisVersion = ref(0)
+export const comparisonVersion = ref(0)
+/** 从策略列表或诊断界面跳转，使用原版本作为只读基准。 */
+export function compareVersion(id: number) {
+  comparisonVersion.value = id
+  page.value = 2
+}
 export const step = 300000
 /** 请求同源 API，非只读操作要求自定义请求头，过期会话自动返回登录页。 */
 export async function api(path: string, input?: unknown) {
@@ -81,7 +102,9 @@ export function download(name: string, content: string) {
 }
 /** 新建或编辑规则后保存不可变草稿。 */
 export async function draft(sid: number, rule: Rule) {
-  const r = await api('strategies', { sid, rule })
+  // 复制策略或搜索结果时不继承固定规则的分流身份。
+  const { name, regime, up, down } = rule
+  const r = await api('strategies', { sid, rule: { name, regime, up, down } })
   await refresh()
   ElMessage.success('已保存草稿，回测后可手动启用')
   return r.id

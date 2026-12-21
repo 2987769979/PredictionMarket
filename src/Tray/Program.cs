@@ -123,6 +123,7 @@ internal static class Program
             else await ui.InvokeAsync(() =>
             {
                 if (Engine.Now >= item.Expires) { status = "expired"; result = "已过期"; return; }
+                if (item.Kind == "signal" && Engine.Now < item.Target) { status = "skipped"; result = "尚未到目标窗口"; return; }
                 bool sound = options.Sound && !item.AlreadySounded;
                 if (item.Channel == "native")
                 {

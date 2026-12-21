@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, reactive, watch, type CSSProperties } from 'vue'
 import { RefreshCw, ArrowUpRight, ChartColumnBig } from 'lucide-vue-next'
-import { api, state, page, pct, fmt, date, type Data } from './data'
+import { api, state, page, versions, pct, fmt, date, type Data } from './data'
+import R2Tiers from './R2Tiers.vue'
 import { dateParams, signalFilter, recent, useList, type DateSpan } from './lists'
 import SearchBox from './SearchBox.vue'
 import Pager from './Pager.vue'
@@ -16,6 +17,8 @@ const periods = [
 const days = ref(0)
 const span = reactive<DateSpan>({ from: '', to: '' })
 const data = ref<Data[]>([])
+const family = ref<{levels: Data[]; cohorts: Data[]}>({ levels: [], cohorts: [] })
+const familyIds = computed(() => new Set(versions.value.filter(v => v.rule.r2).map(v => v.id)))
 const loading = ref(false),
   error = ref(''),
   updated = ref(0)
@@ -28,9 +31,11 @@ async function load() {
   loading.value = true
   try {
     if (span.from && span.to && span.from > span.to) throw new Error('开始日期不能晚于结束日期')
-    const rows = await api('statistics?active=true&' + dateParams(span))
+    const range = dateParams(span)
+    const [rows, report] = await Promise.all([api('statistics?active=true&' + range), api('statistics/r2?' + range)])
     if (ticket !== current) return
     data.value = rows
+    family.value = report
     updated.value = state.value.now
     error.value = ''
   } catch (e) {
@@ -61,6 +66,7 @@ function applyRange(n: number) {
   if (n >= 0) Object.assign(span, recent(state.value.now, n))
   list.first()
   data.value = []
+  family.value = { levels: [], cohorts: [] }
   load()
 }
 /** 当前筛选范围内按样本数加权汇总，统计不随图表翻页改变。 */
@@ -71,7 +77,11 @@ const totals = computed(() => {
     pending = 0,
     ties = 0,
     conflicts = 0
-  for (const r of list.all) {
+  // 对 R2 命中版本集合取并集，任意关键词筛选后仍只计算一次。独立策略统计行保留全部命中。
+  const included = new Set(list.all.map(r => r.version_id))
+  const ordinary = list.all.filter(r => !familyIds.value.has(r.version_id))
+  const groups = family.value.cohorts.filter(c => c.ids.split(',').some((id: string) => included.has(Number(id))))
+  for (const r of [...ordinary, ...groups]) {
     total += r.total
     wins += r.wins
     losses += r.losses
@@ -141,6 +151,9 @@ onUnmounted(() => {
       </div>
     </section>
 
+    <section class="card" v-if="!error && (family.levels.length || data.some(r => familyIds.has(r.version_id)))">
+      <R2Tiers live :levels="family.levels" />
+    </section>
     <p v-if="error" class="notice alert">{{ error }}</p>
     <section v-else-if="!data.length" class="card empty">
       <ChartColumnBig />
@@ -155,6 +168,7 @@ onUnmounted(() => {
         <div class="metric">
           <small>策略命中总次数</small><strong>{{ fmt(totals.total, 0) }}</strong>
           <small>{{ list.all.length }} 个启用版本 · 含待结算</small>
+          <small v-if="list.all.some(r => familyIds.has(r.version_id))">BTC5-R2 同期只计一次</small>
         </div>
         <div class="metric">
           <small>可判定次数</small><strong>{{ fmt(totals.n, 0) }}</strong>

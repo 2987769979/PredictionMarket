@@ -1,29 +1,36 @@
 <script setup lang="ts">
 import { onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { Search, RotateCcw } from 'lucide-vue-next'
-import { api, versions, label, type Data } from './data'
+import { api, versions, label, orderStates, type Data } from './data'
 import { dateParams, signalFilter, type PageInfo } from './lists'
 import Pager from './Pager.vue'
 import SearchBox from './SearchBox.vue'
 
 /** 日期、筛选、轮询和翻页共用一个查询状态，不干扰页面中的编辑表单。 */
-const props = defineProps<{ source: 'signals' | 'messages' | 'logs' | 'runs'; interval?: number }>()
+const props = defineProps<{ source: 'signals' | 'messages' | 'logs' | 'runs' | 'orders'; interval?: number }>()
 const hint = {
   signals: '策略名称或通知决策',
   messages: '标题、正文或投递结果',
   logs: '分类或事件内容',
   runs: '任务编号或策略名称',
+  orders: '订单号、策略、方向或结果',
 }
 const kinds: Record<string, Record<string, string>> = {
+  orders: { manual: '手动', auto: '自动', paper: '模拟', live: '实盘' },
   messages: { signal: '预测', settle: '结算', health: '运行告警', test: '测试' },
-  runs: { backtest: '策略回测', search: '参数搜索' },
+  runs: { backtest: '策略回测', search: '参数搜索', compare: '参数对比' },
 }
 const states: Record<string, Record<string, string>> = {
+  orders: orderStates,
   signals: { win: '正确', loss: '错误', tie: '平局', conflict: '冲突', pending: '待结算' },
   messages: {
     queued: '排队中',
     leased: '投递中',
     submitted: '已提交 / 显示 / 受理',
+    retrying: '微信 · 等待重试',
+    unknown: '微信 · 受理状态未知',
+    delivered: '微信 · 平台投递成功',
+    rejected: '微信 · 平台投递失败',
     partial: '部分成功',
     failed: '失败',
     expired: '已过期',

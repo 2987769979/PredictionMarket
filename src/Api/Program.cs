@@ -9,6 +9,8 @@ using Microsoft.AspNetCore.SignalR;
 using SignalLab;
 
 var builder = WebApplication.CreateBuilder(args);
+// 独立启动 API 时也先执行幂等迁移，与 Worker 共用迁移锁。
+Store.Init();
 builder.WebHost.UseUrls(Store.Validation ? "http://127.0.0.1:5289" : "http://127.0.0.1:5288");
 builder.Services.AddAuthentication("local").AddCookie("local", o =>
 {
@@ -24,6 +26,9 @@ builder.Services.AddRateLimiter(o =>
 });
 builder.Services.AddSignalR();
 builder.Services.AddHostedService<LiveUpdates>();
+// 交易台只创建一个实例，后台任务和管理接口共用开关、报价及并发保护。
+builder.Services.AddSingleton<TradingDesk>();
+builder.Services.AddHostedService(sp => sp.GetRequiredService<TradingDesk>());
 // 独立的本机进程负责微信投递。隔离验证库只允许测试程序通过模拟 HTTP 处理器消费。
 if (!Store.Validation) builder.Services.AddHostedService<PushPlusService>();
 var app = builder.Build();
@@ -91,6 +96,8 @@ api.MapPost("/strategies/{id:int}/switch", (int id, Switch input) =>
 {
     using var db = Store.Open();
     var v = db.Versions().SingleOrDefault(x => x.Id == id) ?? throw new ArgumentException("策略版本不存在");
+    if (input.Notify == true && v.Rule.R2?.Delivery == "LOG_ONLY")
+        throw new ArgumentException("S4 仅记录信号，不能开启通知");
     if (input.Active == true && v.Tested == null) throw new ArgumentException("请先完成该版本回测，至少要有一个可判定样本");
     using var tx = db.BeginTransaction();
     if (input.Active != null) db.Execute("UPDATE strategies SET active_id=@vid WHERE id=@sid", new { v.Sid, vid = input.Active.Value ? (int?)id : null }, tx);
@@ -115,6 +122,10 @@ api.MapGet("/runs/{id:int}", (int id) =>
 });
 // 窗口明细与统计按同一目标时间范围和同一策略结算标准查询。
 api.MapGet("/signals", Lists.Signals);
+// 诊断按不可变版本回放决策快照，同时返回区间拦截统计和未命中窗口。
+api.MapGet("/diagnostics", Diagnostics.Read);
+// 分开查看 BTC5-R2 提醒等级、各渠道可确认的投递结果和去重后的策略总计。
+api.MapGet("/statistics/r2", R2Report.Read);
 api.MapGet("/statistics", (bool? active, long? start, long? end) =>
 {
     using var db = Store.Open();
@@ -152,7 +163,20 @@ api.MapPost("/pushplus", (PushPlusChange input) =>
     tx.Commit();
     return next.Status();
 });
-// 管理员主动发起的单次微信测试，不受托盘状态影响，不会开启自动推送。
+// 独立更新微信重试与线路，保留发件令牌及原自动推送开关。
+api.MapPost("/pushplus/options", (PushOptionsChange input) =>
+{
+    using var db = Store.Open();
+    using var tx = db.BeginTransaction();
+    var next = PushPlusSettings.Load(db, tx, editing: true).Configure(
+        input.Options ?? throw new ArgumentException("请填写微信高级设置"), input.SecretKey, input.ClearSecret);
+    next.Save(db, tx, advanced: true);
+    tx.Commit();
+    return next.Status();
+});
+// 分开读取指定消息的发送与查询流水，列表无需传输大量历史明细。
+api.MapGet("/pushplus/history/{id:long}", (long id) => PushQueue.History(id));
+// 管理员主动发起的一条微信测试，不受托盘状态影响，不会开启自动推送。
 api.MapPost("/pushplus/test", () =>
 {
     using var db = Store.Open();
@@ -182,8 +206,17 @@ api.MapPost("/test", (string? channel) =>
 api.MapGet("/messages", Lists.Messages);
 api.MapGet("/logs", Lists.Logs);
 api.MapGet("/log-categories", Lists.Categories);
-// 预留官方结果入口，未接入时返回空引用。
-api.MapGet("/market", () => Results.Ok(new { connected = false, vendor = "币安钱包", market = (MarketReference?)null }));
+// 交易控制台及钱包操作沿用本机管理员鉴权和防跨站校验。
+api.MapGet("/market", (TradingDesk desk) => desk.Read());
+api.MapPost("/market/change", (TradingChange input, TradingDesk desk, CancellationToken ct) => desk.Change(input, ct));
+// 官方场次展示与可提交的手动报价分离，确认接口只收一次性编号。
+api.MapGet("/market/round", (Guid revision, TradingDesk desk, CancellationToken ct) => desk.Market(revision, ct));
+api.MapPost("/market/preview", (PriceRequest input, TradingDesk desk, CancellationToken ct) => desk.Preview(input, ct));
+api.MapPost("/market/confirm", (ConfirmTrade input, TradingDesk desk) => desk.Confirm(input));
+// 查询、手动同步与异常核对均不会重发实盘买单。
+api.MapGet("/orders", Lists.Orders);
+api.MapPost("/market/sync", (TradingDesk desk, CancellationToken ct) => desk.Sync(ct));
+api.MapPost("/market/review", (ReviewOrder input, TradingDesk desk) => desk.Review(input));
 app.Run();
 
 record Login(string Password, bool Create);
@@ -192,6 +225,13 @@ sealed class PushPlusChange
 {
     public string Action { get; init; } = "";
     public string? Token { get; init; }
+}
+/// <summary>SecretKey 只允许写入，空值表示沿用，仅显式清除时删除。</summary>
+sealed class PushOptionsChange
+{
+    public PushOptions? Options { get; init; }
+    public string? SecretKey { get; init; }
+    public bool ClearSecret { get; init; }
 }
 record Draft(int Sid, Rule Rule);
 record Switch(bool? Active, bool? Notify);
@@ -210,7 +250,7 @@ sealed class LiveUpdates(IHubContext<LiveHub> hub) : BackgroundService
 static class Dashboard
 {
     /// <summary>组装行情、布林带、当前指标、服务心跳、策略和最近一次决策。</summary>
-    public static object Read()
+    public static object Read(TradingDesk desk)
     {
         using var db = Store.Open();
         var info = db.Query("SELECT k,v FROM settings WHERE k IN ('streamF','streamS','worker','tray','clock','clockAt','restF','restS','baseline')").ToDictionary(x => (string)x.k, x => (string)x.v);
@@ -237,6 +277,7 @@ static class Dashboard
             latest,
             decision,
             policy = Policy.Load(db),
+            trading = desk.Badge(),
             desktop = DesktopSettings.Load(db),
             pushplus = PushPlusSettings.Load(db).Status(),
             queue = db.ExecuteScalar<int>("SELECT COUNT(*) FROM outbox WHERE status IN ('queued','leased')"),

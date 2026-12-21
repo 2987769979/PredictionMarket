@@ -4,6 +4,10 @@ import { Download, Play, Plus, History } from 'lucide-vue-next'
 import RemoteList from './RemoteList.vue'
 import Pager from './Pager.vue'
 import SearchBox from './SearchBox.vue'
+import ComparisonEditor from './ComparisonEditor.vue'
+import ComparisonResults from './ComparisonResults.vue'
+import R2Tiers from './R2Tiers.vue'
+import { params } from './parameters'
 import { useList } from './lists'
 import { ElMessage } from 'element-plus'
 import {
@@ -11,6 +15,7 @@ import {
   versions,
   page,
   selectedRun,
+  comparisonVersion,
   api,
   step,
   date,
@@ -23,7 +28,6 @@ import {
   download,
   draft,
   type Data,
-  type Tree,
 } from './data'
 const end = ref(Number(state.value.range.last) + step),
   start = ref(Math.max(end.value - 86400000 * 30, Number(state.value.range.first) + step * 20))
@@ -32,7 +36,13 @@ const ids = ref<number[]>(
     ? [selectedRun.value]
     : versions.value.filter((v, i, a) => a.findIndex((x) => x.sid === v.sid) === i).map((x) => x.id),
 )
-const search = ref(false),
+const mode = ref<'regular' | 'search' | 'compare'>(comparisonVersion.value ? 'compare' : 'regular')
+const search = computed(() => mode.value === 'search')
+const compare = computed(() => mode.value === 'compare')
+const baseId = ref(comparisonVersion.value || selectedRun.value || versions.value.find(v => v.active)?.id || versions.value[0]?.id)
+const base = computed(() => versions.value.find(v => v.id === baseId.value))
+const editor = ref<InstanceType<typeof ComparisonEditor>>()
+const submitting = ref(false),
   axes = ref<Data[]>([]),
   chooser = ref(false),
   run = ref<Data>(),
@@ -60,16 +70,9 @@ function names(row: Data) {
     .join('、')
 }
 const request = computed(() => (run.value ? JSON.parse(run.value.request_json) : null))
-/** 叶子的稳定遍历顺序与 C# 策略引擎保持一致。 */
-function leaves(tree: Tree): Tree[] {
-  return tree.children ? tree.children.flatMap(leaves) : [tree]
-}
-/** 用于参数搜索和结果展示的双向阈值目录。 */
-function params(r: Data) {
-  return [
-    ...leaves(r.up).map((x) => ({ ...x, side: '涨' })),
-    ...leaves(r.down).map((x) => ({ ...x, side: '跌' })),
-  ]
+/** 按请求识别任务类型，旧任务不会被当作参数对比。 */
+function kind(req: Data) {
+  return req.candidates?.length ? '参数对比' : req.axes.length ? '参数搜索' : '策略回测'
 }
 const fields = computed(() => {
   const v = versions.value.find((v) => v.id === ids.value[0])
@@ -123,15 +126,21 @@ function addAxis() {
 }
 /** 提交任务，搜索结果与独立的原始版本回测分开。 */
 async function submit() {
+  if (submitting.value) return
   if (search.value && (!axes.value.length || ids.value.length !== 1))
     return ElMessage.warning('参数搜索请选择一个版本，至少设置一个参数')
-  const { id } = await api('runs', {
-    start: start.value,
-    end: end.value,
-    ids: ids.value,
-    axes: search.value ? axes.value : [],
-  })
-  await choose(id)
+  if (compare.value && (!base.value || !editor.value)) return ElMessage.warning('请先选择基准版本')
+  submitting.value = true
+  try {
+    const { id } = await api('runs', {
+      start: start.value,
+      end: end.value,
+      ids: compare.value ? [baseId.value] : ids.value,
+      axes: search.value ? axes.value : [],
+      candidates: compare.value ? editor.value!.candidates() : undefined,
+    })
+    await choose(id)
+  } finally { submitting.value = false }
 }
 /** 切换到历史任务，搜索默认以前半段排名。 */
 async function read() {
@@ -152,40 +161,62 @@ function resetRanking() {
   minimum.value = 0
   sort.value = request.value?.axes?.length ? 'train' : 'accuracy'
 }
+/** 从历史任务切换到相应模式，候选详情在结果区只读展示。 */
+function openHistory(row: Data) {
+  const req = JSON.parse(row.request_json)
+  mode.value = req.candidates?.length ? 'compare' : req.axes.length ? 'search' : 'regular'
+  if (compare.value) baseId.value = req.ids[0]
+  return choose(row.id)
+}
+/** 切换模式后只展示同类任务。参数对比还要求基准版本一致。 */
+function switchMode(next: typeof mode.value) {
+  if (mode.value === next) return
+  mode.value = next
+  return choose(0)
+}
+watch(comparisonVersion, id => {
+  if (!id) return
+  comparisonVersion.value = 0
+  mode.value = 'compare'
+  baseId.value = id
+  return choose(0)
+})
 /** 选择任务后单独刷新其进度，历史列表翻页不会影响当前任务。 */
 async function choose(id: number) {
   chooser.value = false
   rid.value = id
   run.value = undefined
   results.value = []
-  await load()
-  if (rid.value === id) await read()
+  if (await load()) await read()
 }
-/** 初次打开时取最新任务，运行中只跟踪当前编号。 */
+let loadTicket = 0
+/** 初次打开时取对应类型的最新任务，运行中只跟踪当前编号，忽略过期响应。 */
 async function load() {
   const id = rid.value
-  const { rows } = await api('runs?size=1' + (id ? '&id=' + id : ''))
-  if (rid.value !== id) return
+  const ticket = ++loadTicket
+  const filter = compare.value ? 'compare&version=' + baseId.value : search.value ? 'search' : 'backtest'
+  const { rows } = await api('runs?size=1' + (id ? '&id=' + id : '&kind=' + filter))
+  if (ticket !== loadTicket || rid.value !== id) return false
   run.value = rows[0]
   if (run.value) rid.value = run.value.id
+  return true
 }
 let timer = 0,
   polling = false
 onMounted(async () => {
   selectedRun.value = 0
+  comparisonVersion.value = 0
   timer = window.setInterval(async () => {
     if (polling || !['running', 'queued'].includes(run.value?.status)) return
     polling = true
     const id = rid.value
     try {
-      await load()
-      if (id === rid.value && run.value?.status === 'done') await read()
+      if (await load() && id === rid.value && run.value?.status === 'done') await read()
     } finally {
       polling = false
     }
   }, 1800)
-  await load()
-  await read()
+  if (await load()) await read()
 })
 onUnmounted(() => clearInterval(timer))
 /** 选择一段已收盘历史区间。 */
@@ -238,8 +269,9 @@ async function copy(r: Data) {
   <section class="card">
     <div class="between">
       <div class="flex">
-        <button :class="{ primary: !search }" @click="search = false">策略回测</button
-        ><button :class="{ primary: search }" @click="search = true">参数搜索</button>
+        <button :class="{ primary: mode==='regular' }" @click="switchMode('regular')">策略回测</button>
+        <button :class="{ primary: search }" @click="switchMode('search')">参数搜索</button>
+        <button :class="{ primary: compare }" @click="switchMode('compare')">参数对比</button>
       </div>
       <div class="flex">
         <button v-for="h in [8, 24, 168, 720]" @click="range(h)">
@@ -260,7 +292,13 @@ async function copy(r: Data) {
           :value="date(end, true).slice(0, 16).replace(' ', 'T')"
           @change="end = inputTime($event)"
       /></label>
-      <div class="grow">
+      <div class="grow" v-if="compare">
+        <small>基准策略版本</small>
+        <el-select filterable v-model="baseId" aria-label="基准策略版本" @change="choose(0)">
+          <el-option v-for="v in versions" :key="v.id" :value="v.id" :label="label(v)" />
+        </el-select>
+      </div>
+      <div class="grow" v-else>
         <small>策略版本{{ search ? '（请选择一项）' : '' }}</small
         ><el-select
           v-model="ids"
@@ -273,8 +311,12 @@ async function copy(r: Data) {
           ><el-option v-for="v in versions" :key="v.id" :value="v.id" :label="label(v)"
         /></el-select>
       </div>
-      <button class="primary" @click="submit"><Play />开始{{ search ? '搜索' : '回测' }}</button>
+      <button v-if="!compare" class="primary" @click="submit" :disabled="submitting"><Play />开始{{ search ? '搜索' : '回测' }}</button>
     </div>
+    <template v-if="compare && base">
+      <ComparisonEditor ref="editor" :version="base" />
+      <button class="primary" style="margin-top:16px" @click="submit" :disabled="submitting"><Play />开始参数对比</button>
+    </template>
     <div v-if="search" class="tree">
       <div v-for="(a, i) in axes" :key="i" class="flex condition">
         <select v-model="a.index">
@@ -297,14 +339,14 @@ async function copy(r: Data) {
   </section>
   <section class="card">
     <div class="between">
-      <h3>历史排名</h3>
+      <h3>{{ compare ? '参数对比结果' : '历史排名' }}</h3>
       <div class="flex">
         <small v-if="run"
           >#{{ run.id }} · {{ date(run.created, true) }} ·
-          {{ request.axes.length ? '参数搜索' : '策略回测' }}</small
+          {{ kind(request) }}</small
         >
         <button @click="chooser = true"><History />查询历史任务</button>
-        <button @click="exportCsv" :disabled="!list.all.length"><Download />导出 CSV</button>
+        <button v-if="!compare" @click="exportCsv" :disabled="!list.all.length"><Download />导出 CSV</button>
       </div>
     </div>
     <div v-if="request && run" class="hint" :title="run.data_hash">
@@ -313,6 +355,10 @@ async function copy(r: Data) {
     </div>
     <p v-if="run?.status === 'failed'" class="down">{{ run.error_msg }}</p>
     <el-progress v-else-if="run && run.status !== 'done'" :percentage="run.progress" />
+    <p v-if="compare && !run" class="empty">该版本暂无参数对比任务。点击「开始参数对比」后，可在这里查看原版与各方案的结果。</p>
+    <ComparisonResults v-else-if="request?.candidates" :key="rid" :results="results" :request="request" :id="rid" />
+    <template v-else>
+    <R2Tiers v-if="results[0]?.routes" :levels="results[0].routes" />
     <div class="between wrap">
       <div class="flex">
         <button v-for="r in regimes" @click="group = r" :class="{ selected: group === r }">{{ r }}</button>
@@ -385,6 +431,7 @@ async function copy(r: Data) {
       线方向统计。覆盖率按有效窗口计算，平局和双向冲突不计入准确率。成本情景假设正确时每份结算 1
       U，未使用实际成交报价。
     </p>
+    </template>
   </section>
   <el-dialog v-model="chooser" title="查询历史任务" width="min(1080px,92vw)" top="6vh" destroy-on-close>
     <RemoteList v-if="chooser" source="runs" :interval="5000" v-slot="{ rows }">
@@ -404,11 +451,11 @@ async function copy(r: Data) {
             <tr v-for="r in rows" :key="r.id">
               <td>#{{ r.id }}</td>
               <td class="nowrap">{{ date(r.created, true) }}</td>
-              <td class="nowrap">{{ JSON.parse(r.request_json).axes.length ? '参数搜索' : '策略回测' }}</td>
+              <td class="nowrap">{{ kind(JSON.parse(r.request_json)) }}</td>
               <td style="max-width: 360px; overflow-wrap: anywhere">{{ names(r) }}</td>
               <td class="nowrap">{{ statuses[r.status] }}</td>
               <td>
-                <button @click="choose(r.id)">{{ rid === r.id ? '当前任务' : '查看任务' }}</button>
+                <button @click="openHistory(r)">{{ rid === r.id ? '当前任务' : '查看任务' }}</button>
               </td>
             </tr>
           </tbody>

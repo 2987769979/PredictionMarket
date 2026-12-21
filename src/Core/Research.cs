@@ -1,21 +1,31 @@
 using Dapper;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json.Serialization;
 
 namespace SignalLab;
 
 /// <summary>参数搜索维度，按先涨后跌的顺序定位条件树中的阈值。</summary>
 public record Axis(int Index, decimal Min, decimal Max, decimal Step);
-/// <summary>指定目标开盘时间区间 [Start,End)，无参数维度时执行普通回测。</summary>
-public record RunRequest(long Start, long End, int[] Ids, Axis[] Axes)
+/// <summary>指定目标开盘时间区间 [Start,End)。显式候选、范围搜索与普通回测互斥。</summary>
+public record RunRequest(long Start, long End, int[] Ids, Axis[] Axes,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Threshold[][]? Candidates = null)
 {
+    /// <summary>只有独立普通回测能写入策略的发布成绩。</summary>
+    [JsonIgnore] public bool UpdatesVersions => Candidates == null && Axes.Length == 0;
+
     /// <summary>校验回测规模，防止参数笛卡尔积耗尽本机资源。</summary>
     public int Check(VersionInfo[] versions)
     {
         if (Start < 0 || End <= Start || End > Engine.Floor(Engine.Now) || End - Start > 366L * 86400000 || Start % Engine.Step != 0 || End % Engine.Step != 0)
             throw new ArgumentException("请选择已收盘、按 5 分钟对齐的时间范围，单次最长 366 天");
-        if (Ids.Length is < 1 or > 64 || Ids.Distinct().Count() != Ids.Length || Ids.Any(x => !versions.Any(v => v.Id == x)))
+        if (Ids == null || Axes == null || Ids.Length is < 1 or > 64 || Ids.Distinct().Count() != Ids.Length || Ids.Any(x => !versions.Any(v => v.Id == x)))
             throw new ArgumentException("请选择有效策略版本");
+        if (Candidates != null)
+        {
+            if (Ids.Length != 1 || Axes.Length != 0) throw new ArgumentException("参数对比仅支持一个基准版本，不能混用参数搜索");
+            return Comparison.Build(versions.Single(v => v.Id == Ids[0]).Rule, Candidates).Length;
+        }
         if (Axes.Length == 0) return Ids.Length;
         if (Ids.Length != 1 || Axes.Length > 6 || Axes.DistinctBy(x => x.Index).Count() != Axes.Length) throw new ArgumentException("搜索限一个策略和最多六个不同参数");
         var rule = versions.Single(v => v.Id == Ids[0]).Rule;
@@ -51,7 +61,11 @@ public record Score(int Total, int N, int Wins, int Ties, int Conflicts, int Mis
     }
 }
 /// <summary>可复现候选和各行情成绩，搜索结果允许另存为草稿。</summary>
-public record Result(int Id, int Rev, Rule Rule, Dictionary<string, Score> Groups);
+public record Result(int Id, int Rev, Rule Rule, Dictionary<string, Score> Groups,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ComparisonStats? Comparison = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] R2Bucket[]? Routes = null);
+/// <summary>按互斥提醒等级统计历史候选，每个目标时段只计入一行。</summary>
+public record R2Bucket(string Level, int Total, int Wins, int Losses, int Ties);
 public record Sample(Frame Frame, int Actual);
 
 /// <summary>历史研究引擎。初始化样本时一次性计算指标，后续仅替换规则参数。</summary>
@@ -71,9 +85,16 @@ public static class Research
     }
 
     /// <summary>统计整段以及三类行情，按日历时间而非命中次数切分训练和验证。</summary>
-    public static Dictionary<string, Score> Evaluate(Sample[] data, Rule rule, long split)
+    public static Dictionary<string, Score> Evaluate(Sample[] data, Rule rule, long split) =>
+        Evaluate(data, rule, split, null, out _, false);
+
+    /// <summary>对比方案与普通回测共用一次逐行判定，避免命中口径、训练切分或取样范围不一致。</summary>
+    private static Dictionary<string, Score> Evaluate(Sample[] data, Rule rule, long split, RunRequest? comparison,
+        out ComparisonStats? stats, bool requireSpot)
     {
-        var rows = data.Select(x => (x.Frame, x.Actual, dir: rule.Predict(x.Frame))).ToArray();
+        var rows = data.Select(x => (x.Frame, x.Actual, dir: rule.Predict(x.Frame, requireSpot))).ToArray();
+        stats = comparison == null ? null : ComparisonStats.Measure(
+            rows.Select(x => (x.Frame.Target, x.dir)), comparison.Start, comparison.End);
         var results = new Dictionary<string, Score>();
         foreach (var group in new[] { "全部", "上涨", "下跌", "震荡" })
         {
@@ -119,6 +140,18 @@ public static class Research
         return Visit(0);
     }
 
+    /// <summary>以默认订阅复算候选，不依赖用户当前的通知开关、推送渠道或实际送达记录。</summary>
+    public static R2Bucket[] Routes(Sample[] data, Rule[] rules)
+    {
+        bool spot = R2Rules.NeedsSpot(rules);
+        return data.Select(x => (Route: R2Rules.Route(rules.Select(r =>
+                R2Rules.Evaluate(r, x.Frame, spot)).ToArray(), spot), x.Actual))
+            .GroupBy(x => x.Route.Level).Select(g => new R2Bucket(g.Key, g.Count(),
+                g.Count(x => x.Route.Direction is 1 or -1 && x.Route.Direction == x.Actual),
+                g.Count(x => x.Route.Direction is 1 or -1 && x.Route.Direction == -x.Actual),
+                g.Count(x => x.Route.Direction is 1 or -1 && x.Actual == 0))).ToArray();
+    }
+
     /// <summary>后台处理持久化回测任务，仅普通回测可为原版本取得发布资格。</summary>
     public static void Run(int id, CancellationToken ct)
     {
@@ -134,18 +167,25 @@ public static class Research
         foreach (var b in bars.Concat(spot)) hash.AppendData(Encoding.UTF8.GetBytes(Store.Pack(b)));
         var digest = Convert.ToHexString(hash.GetHashAndReset());
         var results = new List<Result>();
-        foreach (var ver in versions.Where(v => req.Ids.Contains(v.Id)))
+        var selected = versions.Where(v => req.Ids.Contains(v.Id)).ToArray();
+        var family = selected.Where(v => v.Rule.R2 != null).Select(v => v.Rule).ToArray();
+        bool requireSpot = R2Rules.NeedsSpot(family);
+        foreach (var ver in selected)
         {
-            foreach (var rule in Expand(ver.Rule, req.Axes))
+            var variants = req.Candidates == null ? Expand(ver.Rule, req.Axes) : Comparison.Build(ver.Rule, req.Candidates);
+            foreach (var rule in variants)
             {
                 ct.ThrowIfCancellationRequested();
-                var groups = Evaluate(data, rule, req.Start + (req.End - req.Start) / 2);
-                results.Add(new(ver.Id, ver.Rev, rule, groups));
+                var groups = Evaluate(data, rule, req.Start + (req.End - req.Start) / 2,
+                    req.Candidates != null ? req : null, out var stats, requireSpot);
+                results.Add(new(ver.Id, ver.Rev, rule, groups, stats));
                 if (results.Count % Math.Max(1, count / 40) == 0) db.Execute("UPDATE runs SET progress=@p WHERE id=@id", new { id, p = results.Count * 99 / count });
             }
         }
+        if (req.UpdatesVersions && family.Length == 3)
+            results[0] = results[0] with { Routes = Routes(data, family) };
         using var tx = db.BeginTransaction();
-        if (req.Axes.Length == 0)
+        if (req.UpdatesVersions)
             foreach (var x in results.Where(x => x.Groups["全部"].N > 0))
                 db.Execute("UPDATE versions SET tested=@score WHERE id=@vid", new { vid = x.Id, score = Store.Pack(x.Groups["全部"]) }, tx);
         db.Execute("UPDATE runs SET status='done',progress=100,results=@json,data_hash=@digest WHERE id=@id", new { id, json = Store.Pack(results), digest }, tx);

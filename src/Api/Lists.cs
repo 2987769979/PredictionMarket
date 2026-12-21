@@ -18,12 +18,24 @@ sealed class ListQuery
 /// <summary>各查询只拼接代码内的 SQL 片段；关键字、时间、分类与分页参数全部绑定。</summary>
 static class Lists
 {
-    /// <summary>回测记录可按任务编号、策略名、回测类型和进度筛选。</summary>
+    /// <summary>交易记录只返回展示字段，支持按来源、状态、下单时间、策略及官方编号查询。</summary>
+    public static object Orders([AsParameters] ListQuery query) => Read(query, """
+        o.id,o.created,o.target,o.live,o.origin,o.reasons,o.direction,o.amount,o.price,o.shares,o.fee,
+        o.status,o.external_order,o.detail,o.filled_amount,o.filled_shares,o.payout,o.resolved,o.topic
+        """, "prediction_orders o", "o.created", "o.id", """
+        (@kind='' OR o.origin=@kind OR IF(o.live,'live','paper')=@kind)
+        AND (@status='' OR o.status=@status)
+        AND (@q='' OR LOCATE(LOWER(@q),LOWER(CONCAT_WS(' ',o.id,o.reasons,o.external_order,o.detail,IF(o.direction=1,'上涨','下跌'))))>0)
+        """);
+
+    /// <summary>回测记录可按任务编号、策略名、版本、回测类型和进度筛选。</summary>
     public static object Runs([AsParameters] ListQuery query) => Read(query,
         "r.id,r.created,r.status,r.progress,r.error_msg,r.request_json,r.data_hash",
         "runs r", "r.created", "r.id", """
         (@id IS NULL OR r.id=@id) AND (@status='' OR r.status=@status)
-        AND (@kind='' OR IF(JSON_LENGTH(r.request_json,'$.axes')>0,'search','backtest')=@kind)
+        AND (@version IS NULL OR JSON_CONTAINS(r.request_json,CAST(@version AS JSON),'$.ids'))
+        AND (@kind='' OR (CASE WHEN JSON_LENGTH(r.request_json,'$.candidates')>0 THEN 'compare'
+          WHEN JSON_LENGTH(r.request_json,'$.axes')>0 THEN 'search' ELSE 'backtest' END)=@kind)
         AND (@q='' OR LOCATE(@q,CONCAT('#',r.id))>0 OR LOCATE(@q,r.error_msg)>0 OR EXISTS(
             SELECT 1 FROM versions v WHERE JSON_CONTAINS(r.request_json,CAST(v.id AS JSON),'$.ids')
             AND LOCATE(LOWER(@q),LOWER(v.definition->>'$.name'))>0))
@@ -40,11 +52,19 @@ static class Lists
             AND (@q='' OR LOCATE(@q,d.reason)>0 OR LOCATE(LOWER(@q),LOWER(v.definition->>'$.name'))>0))
         """, 50);
 
+    // 历史超时仅在展示时重分类，不修改原始日志或重新入队。
+    private const string WechatState = """
+        CASE WHEN p.status='failed' AND p.result LIKE '%受理状态未知%' THEN 'unknown'
+             WHEN p.status='queued' AND p.attempts>0 THEN 'retrying'
+             ELSE COALESCE(c.state,p.status) END
+        """;
+
     /// <summary>按业务消息分页，支持系统通知、悬浮窗和微信的独立投递结果。</summary>
-    public static object Messages([AsParameters] ListQuery query) => Read(query, """
+    public static object Messages([AsParameters] ListQuery query) => Read(query, $"""
         o.*,n.status native_status,n.result native_result,n.attempts native_attempts,
         f.status floating_status,f.result floating_result,f.attempts floating_attempts,
-        p.status pushplus_status,p.result pushplus_result,p.attempts pushplus_attempts,
+        ({WechatState}) pushplus_status,COALESCE(c.detail,p.result) pushplus_result,p.attempts pushplus_attempts,
+        p.next_at pushplus_next,c.next_check pushplus_check,
         CASE WHEN n.channel IS NULL AND f.channel IS NULL AND p.channel IS NULL THEN
         (SELECT result FROM delivery_log WHERE message_id=o.id ORDER BY id DESC LIMIT 1) END AS result
         """, """
@@ -52,10 +72,12 @@ static class Lists
         LEFT JOIN desktop_delivery n ON n.message_id=o.id AND n.channel='native'
         LEFT JOIN desktop_delivery f ON f.message_id=o.id AND f.channel='floating'
         LEFT JOIN desktop_delivery p ON p.message_id=o.id AND p.channel='pushplus'
-        """, "o.created", "o.id", """
+        LEFT JOIN push_receipt c ON c.message_id=o.id
+        """, "o.created", "o.id", $"""
         (@id IS NULL OR o.id=@id) AND (@kind='' OR o.kind=@kind)
-        AND (@status='' OR o.status=@status OR n.status=@status OR f.status=@status OR p.status=@status)
-        AND (@q='' OR LOCATE(LOWER(@q),LOWER(CONCAT_WS(' ',o.title,o.body,n.result,f.result,p.result,
+        AND (@status='' OR (o.status=@status AND (@status NOT IN ('failed','submitted') OR p.channel IS NULL))
+          OR n.status=@status OR f.status=@status OR ({WechatState})=@status OR (@status='failed' AND c.state='rejected'))
+        AND (@q='' OR LOCATE(LOWER(@q),LOWER(CONCAT_WS(' ',o.title,o.body,n.result,f.result,p.result,c.detail,
           IF(p.channel IS NOT NULL,'微信 PushPlus',NULL))))>0)
         """);
 

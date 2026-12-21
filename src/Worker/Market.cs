@@ -72,6 +72,8 @@ public sealed class Market(ILogger<Market> logger) : BackgroundService
                     using var doc = JsonDocument.Parse(buffer.AsMemory(0, len));
                     var root = doc.RootElement;
                     if (!root.TryGetProperty("k", out var k)) continue;
+                    // 两个流都只接受配置中的 BTCUSDT 5 分钟 K 线。
+                    if (k.GetProperty("s").GetString() != Engine.Symbol || k.GetProperty("i").GetString() != "5m") continue;
                     var now = Engine.Now;
                     var closed = k.GetProperty("x").GetBoolean();
                     if (!closed && now - last < 4000) continue;

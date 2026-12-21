@@ -3,6 +3,7 @@ import { computed, ref, onUnmounted } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { MessageCircle, ExternalLink, Send } from 'lucide-vue-next'
 import { api, state } from './data'
+import PushOptions from './PushOptions.vue'
 
 /** 令牌只在输入时短暂存在，不写入浏览器存储，也不从服务端回填。 */
 const info = computed(() => state.value.pushplus)
@@ -26,7 +27,7 @@ async function change(action: 'save' | 'enable' | 'disable' | 'clear') {
     const confirmed = await ElMessageBox.confirm(
       clear
         ? '移除本机保存的令牌，同时关闭自动推送并取消待发微信消息。'
-        : '更换令牌后将关闭自动推送并取消待发微信消息，请重新测试。',
+        : '更换令牌后将关闭自动推送、清除查询密钥并取消待发微信消息，请重新测试。',
       clear ? '清除 PushPlus 令牌' : '更换 PushPlus 令牌',
       { confirmButtonText: clear ? '清除令牌' : '确认更换', cancelButtonText: '取消', type: 'warning' },
     ).then(
@@ -70,11 +71,11 @@ async function test() {
       await new Promise((resolve) => setTimeout(resolve, 800))
       if (disposed) return
       const [row] = await api('messages?id=' + id)
-      if (!row || ['queued', 'leased'].includes(row.pushplus_status)) continue
-      failed.value = row.pushplus_status !== 'submitted'
+      if (!row || ['queued', 'leased', 'retrying'].includes(row.pushplus_status)) continue
+      failed.value = !['submitted', 'delivered'].includes(row.pushplus_status)
       feedback.value = failed.value
         ? row.pushplus_result || '测试失败，请检查消息记录'
-        : 'PushPlus 已受理，请在微信的「pushplus 推送加」服务号确认收件。'
+        : row.pushplus_status === 'delivered' ? '平台投递成功，请在微信确认收件。' : 'PushPlus 已受理，请在消息记录查看详情。'
       emit('tested')
       return
     }
@@ -151,6 +152,7 @@ async function test() {
     </p>
     <p v-if="feedback" role="status" class="notice" :class="{ alert: failed }">{{ feedback }}</p>
     <p v-if="info.warning" class="notice alert">自动推送已暂停 · {{ info.warning }}。处理后可重新开启。</p>
+    <PushOptions @saved="emit('tested')" />
   </section>
 </template>
 <style scoped>

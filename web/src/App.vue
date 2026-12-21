@@ -6,6 +6,7 @@ import {
   SlidersHorizontal,
   ChartNoAxesCombined,
   ChartColumnBig,
+  ScanSearch,
   ScanLine,
   Layers3,
   Bell,
@@ -34,16 +35,21 @@ import {
   date,
   windowText,
   metrics,
+  diagnosisVersion,
+  comparisonVersion,
   dir,
   type Data,
 } from './data'
 import { useList, signalFilter } from './lists'
+import PushHistory from './PushHistory.vue'
+const pushHistory = ref<InstanceType<typeof PushHistory>>()
 import Pager from './Pager.vue'
 import SearchBox from './SearchBox.vue'
 import Report from './Report.vue'
 import MarketChart from './MarketChart.vue'
 import Strategies from './Strategies.vue'
 import Research from './Research.vue'
+import Diagnostics from './Diagnostics.vue'
 import Operations from './Operations.vue'
 const nav = [
   '实时监控',
@@ -55,6 +61,7 @@ const nav = [
   '运行与告警',
   '数据源与日志',
   '策略报表',
+  '策略诊断',
 ]
 const icons = [
   LayoutDashboard,
@@ -66,17 +73,19 @@ const icons = [
   ShieldCheck,
   Database,
   ChartColumnBig,
+  ScanSearch,
 ]
 const subtitles = [
   '查看最新行情、已收盘指标与策略信号',
   '管理独立版本、发布状态与通知参与方式',
   '按目标窗口回放历史行情与搜索条件参数',
   '按策略版本追踪真实运行记录',
-  '币安钱包只读扩展',
+  '币安钱包 · BTC 5 分钟涨跌 · 北京时间',
   '合并同窗口方向提示，跟踪通知与结算',
   '管理方向通知的延迟和频率',
   '查看行情连接、后台心跳和操作记录',
   '按当前启用版本统计实时命中和结算表现 · 北京时间',
+  '用决策时的指标逐项核对涨跌条件 · BTCUSDT 5 分钟',
 ]
 const password = ref(''),
   again = ref(''),
@@ -92,15 +101,15 @@ const rows = computed(() =>
   ),
 )
 const active = computed(() => rows.value.filter((v) => v.active).length)
-/** 两张监控列表独立筛选和翻页，避免行情自动刷新时回到第一页。 */
+/** 策略实时状态保留独立搜索和分页。 */
 const live = useList(
   () => rows.value,
   (v) => v.rule.name + ' v' + v.rev + ' ' + status(v),
 )
+/** 最新信号展示同一窗口全部匹配项，搜索后也不截断。 */
 const recentHits = useList(
   () => (state.value.latest ? JSON.parse(state.value.latest.hits) : []),
   (h) => h.name + ' v' + h.rev + ' ' + dir(h.direction),
-  5,
 )
 const message = ref<Data>()
 /** 通知链接只携带消息编号。登录后再从本机读取详情，兼容已打开的控制台。 */
@@ -108,8 +117,10 @@ async function openLink() {
   if (!session.logged || !state.value.policy) return
   const hash = window.location.hash
   const match = /^#message\/(\d{1,18})$/.exec(hash)
-  if (hash !== '#notifications' && hash !== '#reports' && !match) return
-  page.value = hash === '#reports' ? 8 : 5
+  if (!['#notifications', '#reports', '#diagnostics', '#compare', '#strategies', '#research', '#market'].includes(hash) && !match) return
+  if (hash === '#compare') comparisonVersion.value = versions.value.find(v => v.active)?.id || versions.value[0]?.id || -1
+  page.value = hash === '#market' ? 4 : hash === '#strategies' ? 1 : hash === '#reports' ? 8 : hash === '#diagnostics' ? 9 :
+    hash === '#compare' || hash === '#research' ? 2 : 5
   message.value = undefined
   if (match) {
     const [item] = await api('messages?id=' + match[1])
@@ -182,10 +193,12 @@ function status(v: Data) {
   if (!v.active) return v.tested ? '待启用' : '待回测'
   const d = state.value.decision
   if (!d || d.target !== state.value.current?.target) return '等待收盘'
+  const snapshot = JSON.parse(d.snapshot)
+  if (snapshot.activeVersions && !snapshot.activeVersions.includes(v.id)) return '等待收盘'
   const hit = JSON.parse(d.hits).find((h: Data) => h.version === v.id)
   return hit
     ? dir(hit.direction)
-    : JSON.parse(d.snapshot).skipped.includes(v.rule.name)
+    : snapshot.skipped.includes(v.rule.name)
       ? '数据不足'
       : '未命中'
 }
@@ -242,12 +255,12 @@ watch(page, () => window.scrollTo(0, 0))
         <div class="logo"><Activity /></div>
         <div><b>Signal Lab</b><small>BTC 预测实验室</small></div>
       </div>
-      <template v-for="i in [0, 1, 2, 3, 8, 4, 5, 6, 7]" :key="i">
+      <template v-for="i in [0, 1, 9, 2, 3, 8, 4, 5, 6, 7]" :key="i">
         <div class="group" v-if="i === 0 || i === 4">
           {{ i === 0 ? 'WORKSPACE　工作台' : 'OPERATIONS　运维' }}
         </div>
         <button class="nav" :class="{ active: page === i }" @click="page = i">
-          <component :is="icons[i]" />{{ nav[i] }}<small v-if="i === 4">只读</small>
+          <component :is="icons[i]" />{{ nav[i] }}<small v-if="i === 4">{{ state.trading?.live ? '实盘' : '模拟' }}</small>
         </button>
       </template>
       <footer>
@@ -259,7 +272,9 @@ watch(page, () => window.scrollTo(0, 0))
       <header class="between">
         <div class="flex"><b>BTCUSDT</b><span>永续合约 / 方向预测</span></div>
         <div class="flex">
-          <span class="pill warn">仅通知</span
+          <button :class="state.trading?.live ? 'danger' : ''" @click="page = 4">
+            {{ state.trading?.live ? '实盘' : '模拟' }} · {{ state.trading?.auto ? '自动下单中' : '自动已关' }}
+          </button
           ><span>{{
             !state.desktop.native && !state.desktop.floating && !state.pushplus.enabled
               ? '所有通知已关闭'
@@ -310,7 +325,7 @@ watch(page, () => window.scrollTo(0, 0))
               ><strong
                 >{{ vals.atr != null && vals.atr < 0.2 ? '低波动' : ''
                 }}{{ state.current?.regime || '预热中' }}</strong
-              ><span>ATR {{ fmt(vals.atr) }}% · 5 分钟</span>
+              ><span>ATR {{ fmt(vals.atr, 4) }}% · 5 分钟</span>
             </div>
             <div class="box">
               <small>当前预测窗口 · 北京时间</small
@@ -346,7 +361,7 @@ watch(page, () => window.scrollTo(0, 0))
               <div class="kv" v-for="k in ['r', 'boll', 'rsi', 'atr', 'oi', 'spot15']">
                 <span>{{ metrics[k] }}</span
                 ><b
-                  >{{ fmt(vals[k])
+                  >{{ fmt(vals[k], k === 'atr' ? 4 : 2)
                   }}{{ ['atr', 'oi', 'spot15'].includes(k) && vals[k] != null ? '%' : '' }}</b
                 >
               </div>
@@ -366,6 +381,7 @@ watch(page, () => window.scrollTo(0, 0))
                     <th>历史准确率</th>
                     <th>样本</th>
                     <th>当前条件</th>
+                    <th>诊断</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -386,6 +402,7 @@ watch(page, () => window.scrollTo(0, 0))
                         >{{ status(v) }}</span
                       >
                     </td>
+                    <td><button @click="diagnosisVersion = v.id; page = 9">查看</button></td>
                   </tr>
                 </tbody>
               </table>
@@ -402,11 +419,10 @@ watch(page, () => window.scrollTo(0, 0))
                 <div class="filters">
                   <SearchBox v-model="recentHits.keyword" placeholder="查询策略或方向" />
                 </div>
-                <div v-for="h in recentHits.rows" :key="h.version" class="kv">
-                  {{ h.name }} v{{ h.rev }} <b>{{ dir(h.direction) }}</b>
+                <div v-for="h in recentHits.all" :key="h.version" class="kv">
+                  {{ h.name }} v{{ h.rev }} <small v-if="h.r2">{{ h.r2.primary }}</small><b>{{ dir(h.direction) }}</b>
                 </div>
-                <small v-if="!recentHits.rows.length">没有匹配的策略</small>
-                <Pager compact :info="recentHits.pager" />
+                <small v-if="!recentHits.all.length">没有匹配的策略</small>
                 <p>{{ state.latest.reason }} · {{ dir(state.latest.outcome) }}</p></template
               >
               <div v-else class="empty">
@@ -420,7 +436,7 @@ watch(page, () => window.scrollTo(0, 0))
             </section>
           </div>
           <small
-            >统计使用永续 K 线方向，未接入钱包官方结算。图表由
+            >策略统计使用永续 K 线方向，实盘结算请查看预测市场订单。图表由
             <a href="https://www.tradingview.com/lightweight-charts/" rel="noreferrer" target="_blank"
               >TradingView Lightweight Charts</a
             >
@@ -429,7 +445,7 @@ watch(page, () => window.scrollTo(0, 0))
         </template>
         <Strategies v-else-if="page === 1" /><Research v-else-if="page === 2" /><Report
           v-else-if="page === 8"
-        /><Operations v-else :key="page" />
+        /><Diagnostics v-else-if="page === 9" /><Operations v-else :key="page" />
       </div>
     </main>
     <el-dialog :model-value="!!message" @close="message = undefined" title="消息详情" width="540px">
@@ -445,9 +461,11 @@ watch(page, () => window.scrollTo(0, 0))
         </div>
         <div v-if="message.pushplus_status" class="kv">
           微信推送<b>{{ message.pushplus_result || '正在投递' }}</b>
+          <button @click="pushHistory?.open(message)">投递详情</button>
         </div>
       </template>
     </el-dialog>
+    <PushHistory ref="pushHistory" />
   </template>
   <div v-else class="login">
     {{ err || '正在读取历史数据…' }}<button v-if="err" @click="init">重新连接</button>

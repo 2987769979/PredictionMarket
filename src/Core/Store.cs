@@ -30,7 +30,7 @@ public static class Store
         db.Open(); return db;
     }
 
-    /// <summary>首次启动按文件名执行 SQL 迁移并创建六个待发布模板。</summary>
+    /// <summary>按迁移锁串行安装模板。旧库只追加新规则，不替换已有版本或修改启用、通知状态。</summary>
     public static void Init()
     {
         using var db = Open();
@@ -52,6 +52,13 @@ public static class Store
                 foreach (var r in Engine.Templates()) SaveRule(db, tx, 0, r, !r.Name.StartsWith("原始"));
                 tx.Commit();
             }
+            if (db.Get("BTC5-R2.v1") == null)
+            {
+                using var tx = db.BeginTransaction();
+                var ids = R2Rules.Templates().Select(r => InsertRule(db, tx, 0, r, r.R2!.Delivery != "LOG_ONLY")).ToArray();
+                db.Put("BTC5-R2.v1", Pack(ids), tx);
+                tx.Commit();
+            }
         }
         finally { db.Execute("DO RELEASE_LOCK('signal_lab_migration')"); }
     }
@@ -68,6 +75,15 @@ public static class Store
 
     /// <summary>新建策略或追加不可变草稿。在策略行上加锁，防止版本号冲突。</summary>
     public static int SaveRule(MySqlConnection db, MySqlTransaction tx, int sid, Rule rule, bool notify = true)
+    {
+        if (rule.R2 != null || sid != 0 && db.ExecuteScalar<int>(
+            "SELECT COUNT(*) FROM versions WHERE sid=@sid AND definition->>'$.r2.ruleSet'='BTC5-R2'", new { sid }, tx) > 0)
+            throw new ArgumentException("BTC5-R2 为固定版本，请在参数对比中试算，或复制为独立普通策略");
+        return InsertRule(db, tx, sid, rule, notify);
+    }
+
+    /// <summary>系统模板安装和普通草稿共用写入过程，内置策略身份只能由安装程序指定。</summary>
+    private static int InsertRule(MySqlConnection db, MySqlTransaction tx, int sid, Rule rule, bool notify)
     {
         rule.Check();
         if (sid == 0) sid = db.ExecuteScalar<int>("INSERT INTO strategies(notify) VALUES(@notify); SELECT LAST_INSERT_ID()", new { notify }, tx);

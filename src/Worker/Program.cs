@@ -21,6 +21,27 @@ if (args.Contains("--init"))
         db.Put("baseline", id.ToString());
         db.Log("导入", $"已导入 {input.Length} 条现货及合约记录");
     }
+    // 复用本机已导入基线的时间边界。只为新增的三个版本排一次普通回测，不自动发布。
+    if (int.TryParse(db.Get("baseline"), out var original) && db.Get("BTC5-R2.baseline") == null)
+    {
+        using var tx = db.BeginTransaction();
+        var installed = db.ExecuteScalar<string>("SELECT v FROM settings WHERE k='BTC5-R2.v1' FOR UPDATE", transaction: tx);
+        var json = db.ExecuteScalar<string>("SELECT request_json FROM runs WHERE id=@original AND status='done'", new { original }, tx);
+        if (installed != null && json != null && db.Get("BTC5-R2.baseline", tx) == null)
+        {
+            var source = Store.Read<RunRequest>(json);
+            var ids = Store.Read<int[]>(installed);
+            var added = db.Versions(tx: tx).Where(v => v.Rule.R2?.RuleSet == "BTC5-R2" && ids.Contains(v.Id)).ToArray();
+            if (added.Length == 3 && added.All(v => v.Tested == null))
+            {
+                var req = new RunRequest(source.Start, source.End, added.Select(v => v.Id).ToArray(), []);
+                var run = db.ExecuteScalar<int>("INSERT INTO runs(created,request_json,status) VALUES(@now,@req,'queued'); SELECT LAST_INSERT_ID()",
+                    new { now = Engine.Now, req = Store.Pack(req) }, tx);
+                db.Put("BTC5-R2.baseline", run.ToString(), tx);
+            }
+        }
+        tx.Commit();
+    }
     foreach (var v in db.Versions()) Console.WriteLine($"{v.Rule.Name} {v.Tested?.Wins}/{v.Tested?.N}");
     return;
 }

@@ -4,6 +4,8 @@ import { ElMessage } from 'element-plus'
 import { Save, Plus } from 'lucide-vue-next'
 import Desktop from './Desktop.vue'
 import PushPlus from './PushPlus.vue'
+import PushHistory from './PushHistory.vue'
+import Trading from './Trading.vue'
 import RemoteList from './RemoteList.vue'
 import Pager from './Pager.vue'
 import SearchBox from './SearchBox.vue'
@@ -20,6 +22,8 @@ import {
   fmt,
   pct,
   metrics,
+  r2Groups,
+  r2Levels,
   type Data,
 } from './data'
 const p = ref<Data>({
@@ -29,12 +33,13 @@ const p = ref<Data>({
 const unique = computed(() =>
   versions.value.filter(
     (v, i, a) =>
-      v.active || (!a.some((x) => x.sid === v.sid && x.active) && a.findIndex((x) => x.sid === v.sid) === i),
+      v.rule.r2?.delivery !== 'LOG_ONLY' && (v.active || (!a.some((x) => x.sid === v.sid && x.active) && a.findIndex((x) => x.sid === v.sid) === i)),
   ),
 )
 const stats = ref<Data[]>([]),
   detail = ref<Data>()
 const messages = ref<InstanceType<typeof RemoteList>>()
+const history = ref<InstanceType<typeof PushHistory>>()
 /** 组合编辑始终使用原数组下标，筛选、翻页后删除和编辑仍作用于正确的组。 */
 const groups = useList(
   () => p.value.combos.map((ids: number[], index: number) => ({ index, ids })),
@@ -63,6 +68,10 @@ const cards = useList(
 const delivery: Record<string, string> = {
   queued: '排队中',
   leased: '投递中',
+  retrying: '等待重试',
+  unknown: '受理状态未知',
+  delivered: '平台投递成功',
+  rejected: '平台投递失败',
   expired: '已过期',
   skipped: '已跳过',
   submitted: '已提交',
@@ -168,10 +177,11 @@ const snapshot = computed(() => (detail.value ? JSON.parse(detail.value.snapshot
                   :style="{ fontWeight: filter.version === h.version ? 700 : 400 }"
                 >
                   {{ h.name }} v{{ h.rev }} · {{ dir(h.direction) }} · {{ verdict(h.direction, s.outcome) }}
+                  <small v-if="h.r2">主来源 {{ r2Groups[h.r2.primary] }} · {{ h.r2.groups.join(' / ') }}</small>
                 </div>
               </td>
               <td>{{ dir(s.outcome) }}</td>
-              <td>{{ s.reason }}</td>
+              <td>{{ s.reason }}<small v-if="JSON.parse(s.snapshot).r2">BTC5-R2 · {{ r2Levels[JSON.parse(s.snapshot).r2.level] }}</small></td>
               <td><button @click="detail = s">查看快照</button></td>
             </tr>
           </tbody>
@@ -190,6 +200,13 @@ const snapshot = computed(() => (detail.value ? JSON.parse(detail.value.snapshot
           }}
         </p>
         <p class="message">{{ detail.body }}</p>
+        <template v-if="snapshot.r2">
+          <h4>BTC5-R2 · {{ r2Levels[snapshot.r2.level] }}</h4>
+          <div v-for="s in snapshot.r2.signals" :key="s.code" class="kv">
+            <b>{{ s.code }} · {{ s.direction == null ? '数据异常' : s.direction ? dir(s.direction) : '未触发' }}</b>
+            <span>{{ s.groups.join(' / ') || '—' }}</span>
+          </div>
+        </template>
         <div class="kv" v-for="(name, k) in metrics">
           <span>{{ name }}</span
           ><b>{{ fmt(snapshot.frame.values[k], 4) }}</b>
@@ -198,17 +215,7 @@ const snapshot = computed(() => (detail.value ? JSON.parse(detail.value.snapshot
       ></el-dialog
     >
   </template>
-  <section v-if="page === 4" class="card">
-    <div class="between">
-      <h3>币安钱包 · BTC 5 分钟涨跌</h3>
-      <span class="pill warn">只读接口预留</span>
-    </div>
-    <p>
-      当前使用币安 BTCUSDT 永续合约下一根 K 线的收盘价与开盘价判断涨跌。钱包市场的实际规则与官方结果尚未接入。
-    </p>
-    <div class="kv" v-for="name in ['上涨报价', '下跌报价', '官方结算']">{{ name }}<b>未接入</b></div>
-    <p class="hint">本系统没有下单、购买或账户操作功能。代理结果独立统计。</p>
-  </section>
+  <Trading v-if="page === 4" />
   <template v-if="page === 5">
     <Desktop @tested="messages?.search()" />
     <PushPlus @tested="messages?.search()" />
@@ -257,7 +264,8 @@ const snapshot = computed(() => (detail.value ? JSON.parse(detail.value.snapshot
         <Pager :info="groups.pager"
       /></template>
       <p class="hint">
-        同一组内需要全部同向，不同组满足任一组即可。只有启用并参与通知的策略计票。达到条件后若同时存在涨跌方向，将合并为一条冲突提醒。
+        同一组内需要全部同向，不同组满足任一组即可。只有启用并参与通知的策略计票。V2 和 S3 同窗合计一票，同一组合只能选其一。
+        涉及 BTC5-R2 提醒的方向冲突只记录，其他策略仍按原规则发送冲突提醒。
       </p>
       <button class="primary" @click="save"><Save />保存触发规则</button>
     </section>
@@ -290,13 +298,23 @@ const snapshot = computed(() => (detail.value ? JSON.parse(detail.value.snapshot
                 <td v-for="channel in ['native', 'floating', 'pushplus'] as const" :key="channel">
                   <span
                     :class="{
-                      up: r[channel + '_status'] === 'submitted',
-                      down: r[channel + '_status'] === 'failed',
+                      up: ['submitted', 'delivered'].includes(r[channel + '_status']),
+                      down: ['failed', 'rejected'].includes(r[channel + '_status']),
+                      uncertain: ['unknown', 'retrying'].includes(r[channel + '_status']),
                     }"
                     >{{ channelStatus(r, channel) }}</span
                   >
                   <small v-if="r[channel + '_attempts']">尝试 {{ r[channel + '_attempts'] }} 次</small>
-                  <small v-if="r[channel + '_status'] !== 'submitted'">{{ r[channel + '_result'] }}</small>
+                  <small v-if="!['submitted','delivered','leased'].includes(r[channel + '_status'])">{{ r[channel + '_result'] }}</small>
+                  <template v-if="channel === 'pushplus' && r.pushplus_status">
+                    <small v-if="['queued','retrying'].includes(r.pushplus_status) && r.pushplus_next">
+                      下次尝试 {{ date(r.pushplus_next, true).slice(11) }}
+                    </small>
+                    <small v-if="r.pushplus_status === 'submitted' && (r.pushplus_check || r.pushplus_result?.includes('查询'))">
+                      {{ r.pushplus_result }}
+                    </small>
+                    <button class="push-link" @click="history?.open(r)">投递详情</button>
+                  </template>
                 </td>
               </template>
             </tr>
@@ -305,8 +323,9 @@ const snapshot = computed(() => (detail.value ? JSON.parse(detail.value.snapshot
       </RemoteList>
       <p class="hint">
         状态可匹配整条消息或其中一种投递方式。“—”表示未使用该方式。系统通知受 Windows
-        通知权限和勿扰设置影响。PushPlus 异步投递，已受理不代表微信已送达。
+        通知权限和勿扰设置影响。PushPlus 受理后异步投递，平台回执无法确认微信是否已读。
       </p>
+      <PushHistory ref="history" />
     </section>
   </template>
   <section v-if="page === 6" class="card">
@@ -326,7 +345,7 @@ const snapshot = computed(() => (detail.value ? JSON.parse(detail.value.snapshot
       <label
         >每日方向通知上限（0 不限）<input v-model.number="p.daily" type="number" min="0" max="288"
       /></label>
-      <label>失败重试（0–8 次）<input type="number" v-model.number="p.retries" min="0" max="8" /></label>
+      <label>桌面失败重试（0–8 次）<input type="number" v-model.number="p.retries" min="0" max="8" /></label>
       <label>通知冷却（秒）<input type="number" min="0" max="86400" v-model.number="p.cooldown" /></label>
     </div>
     <p class="hint">
@@ -387,3 +406,8 @@ const snapshot = computed(() => (detail.value ? JSON.parse(detail.value.snapshot
     </section>
   </template>
 </template>
+<style scoped>
+.uncertain { color: #98600c; }
+.push-link { border: 0; padding: 3px 0; background: transparent; color: var(--main); font-size: 12px; }
+.push-link:hover { text-decoration: underline; }
+</style>

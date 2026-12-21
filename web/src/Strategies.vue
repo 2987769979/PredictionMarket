@@ -10,6 +10,10 @@ import {
   api,
   versions,
   label,
+  r2Groups,
+  r2Levels,
+  metrics,
+  compareVersion,
   draft,
   pct,
   refresh,
@@ -21,6 +25,7 @@ import {
   type Rule,
 } from './data'
 const editor = ref(false),
+  details = ref<Data>(),
   editing = ref(0),
   rule = ref<Rule>(),
   history = ref(false)
@@ -135,6 +140,7 @@ function run(v: Data) {
         <tr v-for="v in list.rows" :key="v.id">
           <td>
             <b>{{ label(v) }}</b>
+            <small v-if="v.rule.r2">BTC5-R2 · {{ r2Levels[v.rule.r2.delivery] }}</small>
           </td>
           <td>{{ v.rule.regime }}</td>
           <td>{{ pct(v.tested?.accuracy) }}</td>
@@ -144,10 +150,12 @@ function run(v: Data) {
               v.active ? '运行中' : v.tested ? '已回测' : '草稿'
             }}</span>
           </td>
-          <td><el-switch :model-value="v.notify" @change="toggle(v, null, !v.notify)" /></td>
+          <td><span v-if="v.rule.r2?.delivery === 'LOG_ONLY'" class="pill">仅记录</span>
+            <el-switch v-else :model-value="v.notify" :aria-label="v.rule.name+' 参与通知'" @change="toggle(v, null, !v.notify)" /></td>
           <td>
             <div class="flex">
-              <button @click="edit(v)">编辑</button><button @click="edit(v, true)">复制</button
+              <button v-if="v.rule.r2" @click="details = v">规则</button>
+              <button v-else @click="edit(v)">编辑</button><button @click="edit(v, true)" :title="v.rule.r2 ? '复制为独立普通策略，不继承等级分流' : ''">复制</button
               ><button @click="run(v)">回测</button
               ><button
                 :class="v.active ? 'danger' : 'primary'"
@@ -165,8 +173,26 @@ function run(v: Data) {
     <Pager :info="list.pager" />
     <p class="hint">
       编辑会创建新草稿，正在运行的版本继续生效。每个策略只能启用一个版本，通知开关在同一策略的所有版本间共享。
+      BTC5-R2 需分别启用。V2 与 S3 同向只计一票，优先重点提醒。S4 始终静默。复制会创建独立的普通策略。
     </p>
   </section>
+  <el-dialog :model-value="!!details" @close="details=undefined" title="BTC5-R2 · 固定规则" width="min(920px,92vw)" destroy-on-close>
+    <template v-if="details">
+      <div class="between"><h3>{{ label(details) }}</h3><span class="pill ok">{{ r2Levels[details.rule.r2.delivery] }}</span></div>
+      <p>组内条件全部满足，组间任一命中即可。按下表顺序选取主来源，同时保存全部命中组。</p>
+      <table>
+        <thead><tr><th>条件组</th><th>预测上涨</th><th>预测下跌</th></tr></thead>
+        <tbody><tr v-for="(g,i) in details.rule.r2.anyOf" :key="g">
+          <td><b>{{ r2Groups[g] }}</b><small>{{ g }}</small></td>
+          <td v-for="side in ['up','down']" :key="side">
+            <div v-for="(c,j) in details.rule[side].children[i].children" :key="j">{{ metrics[c.key] }} {{ c.op }} {{ c.value }}</div>
+          </td>
+        </tr></tbody>
+      </table>
+      <p class="hint">百分数 0.2 表示 0.2%。单独运行 V2 只要求永续行情。联合运行 S3 或 S4 时要求同一时段现货已收盘。</p>
+      <button class="primary" @click="compareVersion(details.id)">对比该版本参数</button>
+    </template>
+  </el-dialog>
   <el-dialog
     v-model="editor"
     :title="editing ? '编辑策略 · 保存为新版本' : '新建策略'"

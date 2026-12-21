@@ -11,5 +11,6 @@
     <PackageReference Include="MySqlConnector" Version="2.6.2"/>
     <PackageReference Include="System.Security.Cryptography.ProtectedData" Version="10.0.16"/>
     <EmbeddedResource Include="../../database/*.sql"/>
+    <EmbeddedResource Include="BTC5-R2.json" LogicalName="BTC5-R2.json"/>
   </ItemGroup>
 </Project>

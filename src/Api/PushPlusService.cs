@@ -2,73 +2,97 @@ using System.Diagnostics;
 using Dapper;
 using SignalLab;
 
-/// <summary>控制台后台投递一对一微信消息，无需保持浏览器页面或 Windows 托盘打开。</summary>
+/// <summary>微信发送与查询独立轮询，查询阻塞或退避均不阻塞新的预测。</summary>
 sealed class PushPlusService(ILogger<PushPlusService> logger) : BackgroundService
 {
-    /// <summary>固定 HTTPS 目标并禁用重定向，避免把令牌转发到其他站点。</summary>
-    protected override async Task ExecuteAsync(CancellationToken stoppingToken)
+    /// <summary>两个消费者各自复用专属连接池，退出时等待所有后台任务结束。</summary>
+    protected override Task ExecuteAsync(CancellationToken ct) => Task.WhenAll(Run(false, ct), Run(true, ct));
+
+    /// <summary>在任务之间应用线路和密钥变更，网络请求期间不占用数据库连接。</summary>
+    private async Task Run(bool tracking, CancellationToken ct)
     {
-        using var http = new HttpClient(new SocketsHttpHandler
+        HttpClient? http = null;
+        PushPlusSettings? previous = null;
+        PushReceiptClient? receipts = null;
+        try
         {
-            AllowAutoRedirect = false,
-            UseCookies = false,
-            PooledConnectionLifetime = TimeSpan.FromMinutes(5)
-        })
-        { MaxResponseContentBufferSize = 65536 };
-        var sender = new PushPlusClient(http);
-        while (!stoppingToken.IsCancellationRequested)
-        {
-            try
+            while (!ct.IsCancellationRequested)
             {
-                var busy = await ProcessOne(sender, stoppingToken);
-                await Task.Delay(busy ? 200 : 1000, stoppingToken);
-            }
-            catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { return; }
-            catch (Exception e)
-            {
-                // 即使第三方返回了敏感信息，也只记录异常类型，不写入请求正文或响应。
-                logger.LogWarning("微信投递暂时不可用，异常类型 {Type}", e.GetType().Name);
-                await Task.Delay(5000, stoppingToken);
+                try
+                {
+                    PushPlusSettings settings;
+                    using (var db = Store.Open())
+                    {
+                        if (long.TryParse(db.Get("clock"), out var offset)) Engine.Sync(offset);
+                        settings = PushPlusSettings.Load(db);
+                    }
+                    if (settings.Options.Network != previous?.Options.Network || settings.Options.Proxy != previous.Options.Proxy ||
+                        previous.Cipher != settings.Cipher || previous.SecretCipher != settings.SecretCipher ||
+                        previous.Options.Track != settings.Options.Track)
+                    {
+                        http?.Dispose();
+                        http = new HttpClient(settings.Options.CreateHandler()) { MaxResponseContentBufferSize = 65536 };
+                        receipts = new PushReceiptClient(http);
+                        previous = settings;
+                    }
+                    bool busy = tracking
+                        ? settings.Options.Track && await CheckOne(receipts!, settings, ct)
+                        : settings.Cipher.Length > 0 && await ProcessOne(new PushPlusClient(http!), settings, ct);
+                    await Task.Delay(busy ? 200 : tracking ? 2000 : 500, ct);
+                }
+                catch (OperationCanceledException) when (ct.IsCancellationRequested) { break; }
+                catch (Exception e)
+                {
+                    logger.LogWarning("微信后台暂时不可用，查询模式 {Tracking}，异常类型 {Type}", tracking, e.GetType().Name);
+                    await Task.Delay(3000, ct);
+                }
             }
         }
+        finally { http?.Dispose(); }
     }
 
-    /// <summary>单次消费独立租约，网络请求期间不占用数据库事务。</summary>
-    internal static async Task<bool> ProcessOne(PushPlusClient sender, CancellationToken ct)
+    /// <summary>先核对租约及开关，再按本条消息的策略发送。永久账号错误暂停自动发送，保留高级设置。</summary>
+    internal static async Task<bool> ProcessOne(PushPlusClient sender, PushPlusSettings settings, CancellationToken ct)
     {
         DesktopMessage? message;
-        PushPlusSettings options;
         Policy policy;
         using (var db = Store.Open())
         {
-            if (long.TryParse(db.Get("clock"), out var offset)) Engine.Sync(offset);
-            message = QueueStore.Claim(db, pushPlus: true);
+            message = QueueStore.Claim(db, settings);
             if (message == null) return false;
-            options = PushPlusSettings.Load(db);
             policy = Policy.Load(db);
-            // 若修改或移除令牌已撤销本次租约，绝不把旧任务发到新账号。
             if (db.ExecuteScalar<int>("""
                 SELECT COUNT(*) FROM desktop_delivery WHERE message_id=@id AND channel='pushplus'
                   AND status='leased' AND attempts=@attempt
                 """, new { message.Id, message.Attempt }) == 0) return true;
         }
-
         var watch = Stopwatch.StartNew();
         var result = message.Permitted(policy)
-            ? await sender.SendAsync(message, options, ct)
+            ? await sender.SendAsync(message, settings, ct)
             : new PushResult("skipped", "该类通知已暂停或关闭");
         using var output = Store.Open();
-        QueueStore.Complete(output, message, result.Status, result.Detail, (int)watch.ElapsedMilliseconds,
-            result.Retry ? policy.Retries : 0);
+        QueueStore.CompletePush(output, message, result, (int)watch.ElapsedMilliseconds, settings.Options);
         if (result.Suspend)
         {
             using var tx = output.BeginTransaction();
             var current = PushPlusSettings.Load(output, tx, editing: true);
-            // 无效令牌、未实名或平台限额时暂停自动发送；旧请求不得停用用户刚更新的新令牌。
-            if (current.Cipher == options.Cipher)
-                new PushPlusSettings { Cipher = current.Cipher, Warning = result.Detail }.Save(output, tx);
+            if (current.Cipher == settings.Cipher)
+                (current with { Enabled = false, Warning = result.Detail }).Save(output, tx);
             tx.Commit();
         }
+        return true;
+    }
+
+    /// <summary>回执独立于消息时效，查询失败只更新查询历史。</summary>
+    private static async Task<bool> CheckOne(PushReceiptClient client, PushPlusSettings settings, CancellationToken ct)
+    {
+        PendingReceipt? item;
+        using (var db = Store.Open()) item = PendingReceipt.Claim(db, settings);
+        if (item == null) return false;
+        var watch = Stopwatch.StartNew();
+        var result = await client.QueryAsync(settings, item.Code, ct);
+        using var output = Store.Open();
+        item.Finish(output, result, (int)watch.ElapsedMilliseconds);
         return true;
     }
 }

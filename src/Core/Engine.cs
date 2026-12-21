@@ -1,3 +1,5 @@
+using System.Text.Json.Serialization;
+
 namespace SignalLab;
 
 /// <summary>每条记录代表一个市场的一根已收盘 K 线。所有时间均为 UTC 毫秒。</summary>
@@ -69,7 +71,8 @@ public sealed record Node(string Op, string Key = "", decimal Value = 0, Node[]?
 }
 
 /// <summary>可保存、回测和发布的完整策略定义。行情分类由上一根收盘时刻决定。</summary>
-public sealed record Rule(string Name, string Regime, Node Up, Node Down)
+public sealed record Rule(string Name, string Regime, Node Up, Node Down,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] R2Spec? R2 = null)
 {
     /// <summary>限制输入规模并检查双向条件。</summary>
     public void Check()
@@ -81,8 +84,9 @@ public sealed record Rule(string Name, string Regime, Node Up, Node Down)
     }
 
     /// <summary>1 涨、-1 跌、2 双向冲突、0 未命中、null 缺少指标。</summary>
-    public int? Predict(Frame f)
+    public int? Predict(Frame f, bool requireSpot = false)
     {
+        if (R2 != null) return R2Rules.Evaluate(this, f, requireSpot).Direction;
         if (Regime != "全部" && Regime != f.Regime) return 0;
         var a = Up.Evaluate(f.Values); var b = Down.Evaluate(f.Values);
         if (a == null || b == null) return null;
@@ -91,7 +95,8 @@ public sealed record Rule(string Name, string Regime, Node Up, Node Down)
 }
 
 /// <summary>指标版本 1，快照只包含决策时刻能够看到的输入。</summary>
-public record Frame(long Target, string Regime, Dictionary<string, decimal?> Values);
+public record Frame(long Target, string Regime, Dictionary<string, decimal?> Values,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] R2Inputs? Inputs = null);
 
 /// <summary>行情、指标、回测和实时预测共用的无状态计算库。</summary>
 public static class Engine
@@ -117,11 +122,14 @@ public static class Engine
     {
         if (i < 20) return null;
         var z = bars[i]; var t = z.T;
+        // 严格准入仅用于 BTC5-R2。原策略照旧使用各自需要的指标和三值逻辑。
+        bool valid = t >= 0 && t % Step == 0 && t + Step <= at && z.Buy >= 0 && z.Buy < z.Volume;
         decimal mean = 0, variance = 0, tr = 0, rise = 0, move = 0, vol = 0, net = 0, trades = 0;
         for (int k = 0; k <= 20; k++)
         {
             var a = bars[i - k];
             if (a.T != t - k * Step || a.Received > at || a.C <= 0) return null;
+            valid &= a.Venue == "F" && a.L > 0 && a.L <= a.C && a.C <= a.H && a.Trades >= 0;
             if (k < 20) mean += a.C / 20;
             if (k > 0) trades += a.Trades;
             if (k < 14)
@@ -141,6 +149,8 @@ public static class Engine
             if (k == 0) single = a.Volume == 0 ? null : 100 * (2 * a.Buy - a.Volume) / a.Volume;
             sv += a.Volume; sn += 2 * a.Buy - a.Volume;
         }
+        bool synced = spot.TryGetValue(t, out var current) && current.Venue == "S" && current.T == t &&
+            current.Received <= at && current.Volume > 0 && current.Buy >= 0 && current.Buy <= current.Volume;
         var hour = 100 * (z.C / bars[i - 12].C - 1);
         var p = bars[i - 1]; var pp = bars[i - 2];
         var sell = z.Volume - z.Buy;
@@ -161,7 +171,7 @@ public static class Engine
             ["close"] = z.C,
             ["oi"] = pp.Oi is > 0 && p.MetricAt <= at && pp.MetricAt <= at ? 100 * (p.Oi - pp.Oi) / pp.Oi : null,
             ["top"] = p.MetricAt <= at ? p.TopRatio : null
-        });
+        }, new R2Inputs(valid, synced));
     }
 
     /// <summary>从文档建立六个可编辑模板，百分比用百分数表示。</summary>
