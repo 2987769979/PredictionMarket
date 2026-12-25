@@ -12,3 +12,4 @@ artifacts/
 *.csv
 TestResults/
 *.sql
+!database/[0-9][0-9][0-9]_*.sql

@@ -43,7 +43,7 @@ public sealed class PushPlusTests
     [InlineData("signal", "BTCUSDT · ⚠ 涨跌冲突", "⚠ 涨跌冲突")]
     [InlineData("settle", "BTCUSDT · 结算下跌", "结算下跌")]
     [InlineData("settle", "【普通提醒】BTCUSDT · 结算上涨", "结算上涨")]
-    [InlineData("settle", "【重点提醒】BTCUSDT · 结算平局", "结算平局")]
+    [InlineData("settle", "【重点提醒】BTCUSDT · 结算平盘（判输）", "结算平盘（判输）")]
     [InlineData("signal", "预测跌", "预测跌")]
     [InlineData("test", "Signal Lab · 微信推送测试", "Signal Lab · 微信推送测试")]
     [InlineData("health", "Signal Lab · 数据源异常", "Signal Lab · 数据源异常")]

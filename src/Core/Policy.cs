@@ -45,6 +45,7 @@ public record Policy(bool Paused = false, int Minimum = 1, int[][]? Combos = nul
     }
 }
 public record Hit(int Sid, int Version, int Rev, string Name, int Direction, bool Notify, decimal? Accuracy, int Samples,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] R2Signal? R2 = null);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] R2Signal? R2 = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? KCode = null);
 public record Verdict(bool Pass, bool Conflict, string Direction);
 

@@ -86,8 +86,11 @@ public sealed class Coordinator(ILogger<Coordinator> logger) : BackgroundService
         var start = target - (long)Engine.Warmup * ms;
         var fut = db.Bars(start, target);
         var active = db.Versions(true);
-        // 单独运行新版只需最新 21 根，混合运行时保留旧策略原有的 120 根预热保护。
-        var required = active.Length > 0 && active.All(v => v.Rule.R2 != null) ? 21 : Engine.Warmup;
+        // 旧策略仍需 120 根。预热中可以独立记录已具备 21 根的 BTC5-K。
+        bool hasK = active.Any(v => v.Rule.Btc5K != null);
+        if (hasK && fut.Length < Engine.Warmup && active.Any(v => v.Rule is { R2: null, Btc5K: null }))
+            active = active.Where(v => v.Rule.Btc5K != null).ToArray();
+        var required = active.Length > 0 && active.All(v => v.Rule.R2 != null || v.Rule.Btc5K != null) ? KRules.Window : Engine.Warmup;
         if (fut.Length < required || fut[^1].T != target - ms || fut[^required].T != target - (long)required * ms)
         {
             // 无完整永续输入时不伪造快照。过期后保留异常审计，继续等待行情回补。
@@ -96,19 +99,20 @@ public sealed class Coordinator(ILogger<Coordinator> logger) : BackgroundService
                 lastGap = target;
                 if (active.Any(v => v.Rule.R2 != null))
                     db.Log("BTC5-R2", $"{Engine.Window(target)} 数据异常，永续收盘行情不完整");
+                if (hasK) db.Log("BTC5-K", $"{Engine.Window(target)} 永续收盘行情不完整");
             }
             return false;
         }
         var spot = db.Bars(start, target, "S").ToDictionary(x => x.T);
         var decision = Engine.Now;
         bool needsSpot = R2Rules.NeedsSpot(active.Select(v => v.Rule));
-        if (!spot.ContainsKey(target - ms) && (needsSpot || active.Any(v => v.Rule.R2 == null)) &&
+        if (!spot.ContainsKey(target - ms) && (needsSpot || active.Any(v => v.Rule is { R2: null, Btc5K: null })) &&
             decision - target < Math.Min(policy.MaxAge, policy.Ttl) * 1000 - 600) return false;
         var frame = Engine.Calculate(fut, fut.Length - 1, spot, decision);
-        if (frame == null || frame.Target != target) return false;
+        if (frame == null || frame.Target != target || hasK && !frame.Values.ContainsKey("BACK")) return false;
         var hits = new List<Hit>(); var skipped = new List<string>();
         var r2 = R2Rules.Inspect(active, frame);
-        foreach (var v in active)
+        foreach (var v in active.Where(v => v.Rule.Btc5K == null))
         {
             var signal = v.Rule.R2 == null ? null : r2!.Signals.Single(s => s.Code == v.Rule.R2.Code);
             var dir = signal == null ? v.Rule.Predict(frame) : signal.Direction;
@@ -116,7 +120,19 @@ public sealed class Coordinator(ILogger<Coordinator> logger) : BackgroundService
             else if (dir != 0) hits.Add(new(v.Sid, v.Id, v.Rev, v.Rule.Name, dir.Value, signal?.Notify ?? v.Notify,
                 v.Tested?.Accuracy, v.Tested?.N ?? 0, signal));
         }
+        // REST/CSV 回补只恢复计算，重启后由行情重新得到前一期 K。
+        bool live = fut[^1].Source == "ws" && !fut.TakeLast(KRules.Window).Any(b => b.Source != "ws" && b.Received >= target);
+        var btc5K = KNotice.Inspect(active, frame, hits, live);
+        foreach (var s in btc5K?.Signals ?? [])
+        {
+            var v = active.Single(v => v.Id == s.Version);
+            if (s.Direction == null) skipped.Add(v.Rule.Name);
+            if (s.Direction is 1 or -1)
+                hits.Add(new(v.Sid, v.Id, v.Rev, v.Rule.Name, s.Direction.Value, s.Reason == null,
+                    v.Tested?.Accuracy, v.Tested?.N ?? 0, KCode: s.Code));
+        }
         using var tx = db.BeginTransaction();
+        if (btc5K?.Level == "CONFLICT") db.Log("BTC5-K", $"{Engine.Window(target)} 方向冲突，BTC5-K 仅记录", tx);
         var vote = policy.Decide(hits.ToArray());
         if (r2 != null && vote.Conflict && !vote.Pass && (r2.Main != null || r2.Level == "CONFLICT"))
         {
@@ -129,6 +145,9 @@ public sealed class Coordinator(ILogger<Coordinator> logger) : BackgroundService
         var midnight = (target + 28800000) / 86400000 * 86400000 - 28800000;
         var reason = r2?.Level == "CONFLICT" ? "CONFLICT · 方向冲突，未推送" :
             hits.Count == 0 ? r2?.Level == "INVALID" ? "数据异常" : "未命中" :
+            !vote.Pass && btc5K?.Level == "CONFLICT" ? "BTC5-K 方向冲突，仅记录" :
+            !vote.Pass && btc5K?.Level == "REPLAY" && hits.All(h => !h.Notify) ? "补数仅记录" :
+            !vote.Pass && btc5K?.Level == "LOG_ONLY" && hits.All(h => !h.Notify) ? "BTC5-K 仅记录" :
             !vote.Pass ? r2?.Level == "LOG_ONLY" && hits.All(h => !h.Notify) ? "S4 仅记录" : "未满足通知条件" :
             policy.Paused ? "已暂停" : decision < target ? "目标尚未开始" :
             decision - target > policy.MaxAge * 1000L ? "行情迟到" : Engine.Now >= expires ? "信号过期" :
@@ -144,10 +163,17 @@ public sealed class Coordinator(ILogger<Coordinator> logger) : BackgroundService
             (title, body) = R2Notice.Compose(frame, hits, main, expires);
             if (reason == "已入队" && !R2Rules.Eligible(r2.Level, target, Engine.Now, expires, policy.Paused)) reason = "信号过期";
         }
+        if (hits.Any(h => h.Notify && h.KCode != null) && hits.All(h => !h.Notify || h.KCode != null))
+        {
+            var codes = hits.Where(h => h.Notify).Select(h => h.KCode == "FIRST_K" ? "K1 首次触发" : h.KCode);
+            body = $"{Engine.Window(target)} 北京时间 · BTCUSDT 永续\n{string.Join("、", codes)}";
+        }
+        if (hits.Any(h => h.Notify && h.KCode is "FIRST_K" or "K"))
+            body += "\n" + KNotice.Explanation(frame);
         var send = reason == "已入队" && QueueStore.Enqueue(db, tx, "signal", target, expires, title, body);
         if (!send && reason == "已入队") reason = "所有通知方式已关闭";
         // 将实际参与此窗口的版本写入快照，便于日后区分未启用、未命中和缺指标。
-        var snapshot = Store.Pack(new { frame, skipped, r2, activeVersions = active.Select(v => v.Id).ToArray(),
+        var snapshot = Store.Pack(new { frame, skipped, r2, btc5K, activeVersions = active.Select(v => v.Id).ToArray(),
             version = 1, received = fut[^1].Received });
         try
         {
@@ -160,8 +186,11 @@ public sealed class Coordinator(ILogger<Coordinator> logger) : BackgroundService
             tx.Rollback();
             return true;
         }
-        foreach (var hit in hits) db.Execute("INSERT INTO signals(version_id,symbol,period_ms,target,direction) VALUES(@vid,@sym,@ms,@target,@dir)",
+        foreach (var hit in hits.Where(h => h.KCode == null)) db.Execute("INSERT INTO signals(version_id,symbol,period_ms,target,direction) VALUES(@vid,@sym,@ms,@target,@dir)",
             new { vid = hit.Version, sym, ms, target, dir = hit.Direction }, tx);
+        foreach (var s in btc5K?.Signals ?? [])
+            db.Execute("INSERT INTO signals(version_id,symbol,period_ms,target,direction,skip_reason) VALUES(@version,@sym,@ms,@target,@direction,@skip)",
+                new { s.Version, sym, ms, target, s.Direction, skip = s.Reason ?? (send ? null : reason) }, tx);
         if (skipped.Count > 0)
         {
             var skipText = string.Join("、", skipped);
@@ -190,8 +219,10 @@ public sealed class Coordinator(ILogger<Coordinator> logger) : BackgroundService
                 db.ExecuteScalar<int>("SELECT COUNT(*) FROM outbox WHERE kind='signal' AND target=@target AND submitted IS NOT NULL", new { target }, tx) > 0)
             {
                 var hits = Store.Read<Hit[]>((string)row.hits);
-                var text = string.Join("、", hits.Where(x => x.Notify).Select(x => x.Name + " " + (outcome == 0 ? "平局" : x.Direction == 2 ? "冲突" : outcome == x.Direction ? "正确" : "错误")));
-                var title = outcome == 0 ? "平局" : outcome == 1 ? "上涨" : "下跌";
+                var sent = hits.Where(x => x.Notify).ToArray();
+                var text = string.Join("、", sent.Select(x => x.Name + " " + (x.Direction == 2 ? "冲突" :
+                    outcome == 0 && x.KCode != null ? "平盘（不计）" : outcome == x.Direction ? "正确" : "错误")));
+                var title = outcome == 0 ? sent.Any(x => x.KCode != null) ? "平盘" : "平盘（判输）" : outcome == 1 ? "上涨" : "下跌";
                 var prefix = hits.Any(h => h.R2?.Delivery == "HIGH" && h.Notify) ? "【重点提醒】" :
                     hits.Any(h => h.R2?.Delivery == "NORMAL" && h.Notify) ? "【普通提醒】" : "";
                 QueueStore.Enqueue(db, tx, "settle", target, target + Engine.Step + 300000, prefix + "BTCUSDT · 结算" + title,

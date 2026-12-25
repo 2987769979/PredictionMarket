@@ -8,6 +8,14 @@ export const orderStates: Record<string, string> = {
 }
 export type Tree = { key: string; op: string; value: number; upper?: number; children?: Tree[] }
 export type Rule = { name: string; regime: string; up: Tree; down: Tree }
+export const kRules: Record<string, string> = {
+  FIRST_K: '本期 K 非零且与上期原始 K 不同。连续同向只提醒首次，中断或反转后可再次触发。',
+  K: 'BACK 有方向，且 A 或 B 至少一项同向。两项都通过也只计一次。',
+  RUN3_Q: '至少连续 3 根同涨或同跌，末根 USDT 成交额达到前 20 根均值的 1.5 倍时反向。缺失、负值或零基准时不可用。',
+  RUN4: '至少连续 4 根同涨或同跌时反向。十字线中断连续计数，连续第 5 根起仍可触发。',
+  BACK: '单侧严格突破前 12 根高低区间，收盘回到区间内部。破低看涨，破高看跌。双侧均破或收在边界时跳过。',
+  R15: '本根与 3 根前收盘价之差的绝对值达到 ATR14 时反向。ATR14 为含本根的 14 根真实波幅均值，零波幅时跳过。',
+}
 /** 固定 ID 与中文名称分离，历史任务和实时报告共用这些标签。 */
 export const r2Groups: Record<string,string> = {
   R0: '原版方向', V2_CORE: '精选条件', D_RANGE: '震荡放量', J_SPOT: '现货确认',
@@ -85,11 +93,23 @@ export function pct(v?: number | null) {
 }
 /** 按约定方向枚举映射中文。 */
 export function dir(v: number) {
-  return v === 2 ? '双向冲突' : v === 1 ? '涨' : v === -1 ? '跌' : v === 0 ? '平局' : '待结算'
+  return v === 2 ? '双向冲突' : v === 1 ? '涨' : v === -1 ? '跌' : v === 0 ? '平盘' : '待结算'
+}
+/** BTC5-K 单列平盘，其他版本保留原有判定。 */
+export function verdict(direction: number, outcome: number | null, kCode?: string) {
+  if (kCode && outcome === 0) return '平盘'
+  return outcome == null ? '待结算' : direction === 2 ? '冲突' : direction === outcome ? '正确' : '错误'
 }
 /** 刷新当前可发布和已启用的策略版本。 */
 export async function refresh() {
   versions.value = await api('strategies')
+}
+/** 两处开关只提交一个版本，保留交易金额、预算及其他策略的选择。 */
+export async function setAutoOrder(id: number, enabled: boolean, revision: string, confirm = '') {
+  const badge = await api('strategies/' + id + '/switch', { autoOrder: enabled, revision, confirm })
+  state.value.trading = badge
+  for (const v of versions.value) v.autoOrder = badge.versions.includes(v.id)
+  return badge
 }
 /** 导出本机研究结果，取消可能触发电子表格公式的文本前缀。 */
 export function download(name: string, content: string) {

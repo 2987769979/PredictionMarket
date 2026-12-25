@@ -73,6 +73,17 @@ public class R2Tests
         Assert.Equal(7520,tiers["NONE"].Total);
     }
 
+    [Fact]
+    public void 平盘只对已命中的方向计一次错误()
+    {
+        var hit = new Frame(0,"震荡",new() { ["r"]=.4m,["atr"]=.1m,["boll"]=0,["rsi"]=28,
+            ["hour"]=0,["trades"]=2,["spot"]=3 });
+        var quiet = hit with { Values = new(hit.Values) { ["r"] = 1m } };
+        var tiers = Research.Routes([new(hit,0), new(quiet,0)], R2Rules.Templates()).ToDictionary(x => x.Level);
+        Assert.Equal(new R2Bucket("HIGH",1,0,1,0),tiers["HIGH"]);
+        Assert.Equal(new R2Bucket("NONE",1,0,0,0),tiers["NONE"]);
+    }
+
     /// <summary>布林带、RSI 的闭边界，R、ATR、趋势和现货占比的开边界，以及空 B/N。</summary>
     [Fact]
     public void 二十个边界和诊断一致()
@@ -102,7 +113,7 @@ public class R2Tests
         Assert.Null(Engine.Calculate(bars,20,spot,time-1));
         var stale = spot[last.T];
         foreach (var s in new[] { stale with { T=last.T-Engine.Step },stale with { Received=time+1 },
-            stale with { Buy=-1 }, stale with { Volume=0 },stale with { Buy=stale.Volume+1 } })
+            stale with { Buy=-1 }, stale with { Volume=0 },stale with { Buy=stale.Volume!.Value+1 } })
         {
             spot[last.T] = s;
             var f = Engine.Calculate(bars,20,spot,time)!;
@@ -112,7 +123,7 @@ public class R2Tests
             Assert.Null(rules[2].Predict(f));
         }
         spot[last.T] = stale;
-        foreach (var b in new[] { last with { Buy=last.Volume }, last with { Trades=-1 }, last with { L=0 },
+        foreach (var b in new[] { last with { Buy=last.Volume!.Value }, last with { Trades=-1 }, last with { L=0 },
             last with { Buy=-1 }, last with { H=last.C-1 } })
         {
             bars[20] = b;

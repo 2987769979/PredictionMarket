@@ -83,7 +83,7 @@ api.MapPost("/logout", async (HttpContext ctx) => await ctx.SignOutAsync("local"
 // 监控页聚合快照，行情图仅采用已收盘 K 线。
 api.MapGet("/state", Dashboard.Read);
 // 版本列表和历史回滚入口。
-api.MapGet("/strategies", () => { using var db = Store.Open(); return db.Versions(); });
+api.MapGet("/strategies", (TradingDesk desk) => desk.Strategies());
 // 新建策略或追加新版本，旧版本不会被覆盖。
 api.MapPost("/strategies", (Draft input) =>
 {
@@ -91,27 +91,17 @@ api.MapPost("/strategies", (Draft input) =>
     var id = Store.SaveRule(db, tx, input.Sid, input.Rule);
     tx.Commit(); return new { id };
 });
-// 只有成功回测且存在可判定样本的版本才可以手动激活。
-api.MapPost("/strategies/{id:int}/switch", (int id, Switch input) =>
-{
-    using var db = Store.Open();
-    var v = db.Versions().SingleOrDefault(x => x.Id == id) ?? throw new ArgumentException("策略版本不存在");
-    if (input.Notify == true && v.Rule.R2?.Delivery == "LOG_ONLY")
-        throw new ArgumentException("S4 仅记录信号，不能开启通知");
-    if (input.Active == true && v.Tested == null) throw new ArgumentException("请先完成该版本回测，至少要有一个可判定样本");
-    using var tx = db.BeginTransaction();
-    if (input.Active != null) db.Execute("UPDATE strategies SET active_id=@vid WHERE id=@sid", new { v.Sid, vid = input.Active.Value ? (int?)id : null }, tx);
-    if (input.Notify != null) db.Execute("UPDATE strategies SET notify=@notify WHERE id=@sid", new { v.Sid, input.Notify }, tx);
-    db.Log("发布", $"{v.Rule.Name} v{v.Rev} " + Store.Pack(input), tx);
-    tx.Commit(); return Results.Ok();
-});
+// 两个页面共用同一份名单，停用和换版也要同步清理跟随版本。
+api.MapPost("/strategies/{id:int}/switch", (int id, Switch input, TradingDesk desk) => desk.SwitchVersion(id, input));
 // 提交回测，Worker 持久化队列重启可恢复。
-api.MapPost("/runs", (RunRequest req) =>
+api.MapPost("/runs", QueueRun);
+api.MapPost("/backtests", QueueRun);
+static object QueueRun(RunRequest req)
 {
     using var db = Store.Open(); req.Check(db.Versions());
     var id = db.ExecuteScalar<int>("INSERT INTO runs(created,request_json,status) VALUES(@ts,@json,'queued');SELECT LAST_INSERT_ID()", new { ts = Engine.Now, json = Store.Pack(req) });
     return new { id };
-});
+}
 // 回测任务支持按条件查询和按页回溯。
 api.MapGet("/runs", Lists.Runs);
 // 按编号读取完整成绩，包括按行情分组的样本、区间和连胜连败。
@@ -122,6 +112,7 @@ api.MapGet("/runs/{id:int}", (int id) =>
 });
 // 窗口明细与统计按同一目标时间范围和同一策略结算标准查询。
 api.MapGet("/signals", Lists.Signals);
+api.MapGet("/signals/{id:long}", Lists.Signal);
 // 诊断按不可变版本回放决策快照，同时返回区间拦截统计和未命中窗口。
 api.MapGet("/diagnostics", Diagnostics.Read);
 // 分开查看 BTC5-R2 提醒等级、各渠道可确认的投递结果和去重后的策略总计。
@@ -215,6 +206,7 @@ api.MapPost("/market/preview", (PriceRequest input, TradingDesk desk, Cancellati
 api.MapPost("/market/confirm", (ConfirmTrade input, TradingDesk desk) => desk.Confirm(input));
 // 查询、手动同步与异常核对均不会重发实盘买单。
 api.MapGet("/orders", Lists.Orders);
+api.MapGet("/monitor-history", Lists.MonitorHistory);
 api.MapPost("/market/sync", (TradingDesk desk, CancellationToken ct) => desk.Sync(ct));
 api.MapPost("/market/review", (ReviewOrder input, TradingDesk desk) => desk.Review(input));
 app.Run();
@@ -234,7 +226,7 @@ sealed class PushOptionsChange
     public bool ClearSecret { get; init; }
 }
 record Draft(int Sid, Rule Rule);
-record Switch(bool? Active, bool? Notify);
+record Switch(bool? Active, bool? Notify, bool? AutoOrder = null, Guid? Revision = null, string? Confirm = null);
 /// <summary>已认证浏览器接收刷新事件的连接端点。</summary>
 sealed class LiveHub : Hub { }
 /// <summary>独立于 Worker 的实时刷新通道，页面断线后由客户端自动重连。</summary>

@@ -60,7 +60,7 @@ static class Diagnostics
         var data = db.Query("""
             SELECT d.target,d.decided,d.snapshot,d.reason,d.outcome,s.direction
             FROM decisions d LEFT JOIN signals s ON s.version_id=@version AND s.symbol=d.symbol
-                AND s.period_ms=d.period_ms AND s.target=d.target
+                AND s.period_ms=d.period_ms AND s.target=d.target AND s.direction<>0
             WHERE d.symbol=@symbol AND d.period_ms=@step AND d.target>=@start AND d.target<@end
             ORDER BY d.target DESC
             """, new { q.Version, q.Start, q.End, symbol = Engine.Symbol, step = Engine.Step }, tx, buffered: false);

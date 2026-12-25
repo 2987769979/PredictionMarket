@@ -74,8 +74,8 @@ const totals = computed(() => {
   let total = 0,
     wins = 0,
     losses = 0,
-    pending = 0,
     ties = 0,
+    pending = 0,
     conflicts = 0
   // 对 R2 命中版本集合取并集，任意关键词筛选后仍只计算一次。独立策略统计行保留全部命中。
   const included = new Set(list.all.map(r => r.version_id))
@@ -85,8 +85,8 @@ const totals = computed(() => {
     total += r.total
     wins += r.wins
     losses += r.losses
-    pending += r.pending
     ties += r.ties
+    pending += r.pending
     conflicts += r.conflicts
   }
   const n = wins + losses
@@ -94,8 +94,8 @@ const totals = computed(() => {
     total,
     wins,
     losses,
-    pending,
     ties,
+    pending,
     conflicts,
     n,
     accuracy: n ? wins / n : null,
@@ -172,7 +172,7 @@ onUnmounted(() => {
         </div>
         <div class="metric">
           <small>可判定次数</small><strong>{{ fmt(totals.n, 0) }}</strong>
-          <small>待结算 {{ totals.pending }} · 平局 {{ totals.ties }} · 冲突 {{ totals.conflicts }}</small>
+          <small>待结算 {{ totals.pending }} · 冲突 {{ totals.conflicts }} · 单列平盘 {{ totals.ties }}</small>
         </div>
         <div class="metric">
           <small><span class="key win" />整体正确率</small
@@ -265,7 +265,7 @@ onUnmounted(() => {
         </button>
         <Pager :info="list.pager" />
         <small class="foot"
-          >每个策略每个窗口最多计一次命中。正确率和错误率只计算方向明确且已分出涨跌的样本。点击图条可查看命中窗口。</small
+          >每个策略每个窗口最多计一次命中。BTC5-K 平盘单列，其他策略平盘计为错误。待结算和冲突不计入正确率和错误率。策略命中次数与合并后的通知条数分开统计。</small
         >
       </section>
 
@@ -282,8 +282,8 @@ onUnmounted(() => {
               <th>可判定</th>
               <th>正确</th>
               <th>错误</th>
+              <th>单列平盘</th>
               <th>待结算</th>
-              <th>平局</th>
               <th>冲突</th>
               <th>正确率</th>
               <th>错误率</th>
@@ -300,8 +300,8 @@ onUnmounted(() => {
                 v-for="[key, filter] in [
                   ['wins', 'win'],
                   ['losses', 'loss'],
-                  ['pending', 'pending'],
                   ['ties', 'tie'],
+                  ['pending', 'pending'],
                   ['conflicts', 'conflict'],
                 ]"
                 :key="key"

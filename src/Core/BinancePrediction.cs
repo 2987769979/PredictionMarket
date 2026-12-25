@@ -5,6 +5,15 @@ using System.Text.Json;
 
 namespace SignalLab;
 
+/// <summary>币安接口返回的可核对错误。仅保存编号和说明，不保存请求签名或凭据。</summary>
+public sealed class BinanceApiException(int httpStatus, string code, string reason, string message)
+    : ArgumentException(message)
+{
+    public int HttpStatus { get; } = httpStatus;
+    public string Code { get; } = code;
+    public string Reason { get; } = reason;
+}
+
 /// <summary>本机密钥只允许写入。绑定钱包由官方列表校验，不使用私钥、助记词或提现接口。</summary>
 public sealed class PredictionKeys
 {
@@ -61,11 +70,19 @@ public sealed class BinancePrediction(HttpClient client, PredictionKeys keys, Fu
                 {
                     "-1021" => "请检查本机时钟",
                     "-1022" or "-2014" or "-2015" => "请核对 HMAC 密钥、IP 和预测交易权限",
+                    "-9000" when Text(root, "msg").Contains("too small", StringComparison.OrdinalIgnoreCase) =>
+                        "金额低于本场最低下单额",
                     _ => "请核对钱包授权、市场状态、余额及最小下单额"
                 };
-                throw new ArgumentException($"币安接口异常（{(int)res.StatusCode} / {(int.TryParse(code, out var n) ? n : 0)}），{note}");
+                throw new BinanceApiException((int)res.StatusCode, code, Text(root, "msg"),
+                    $"币安接口异常（{(int)res.StatusCode} / {(int.TryParse(code, out var n) ? n : 0)}），{note}");
             }
             return (root.ValueKind == JsonValueKind.Object && root.TryGetProperty("data", out var payload) ? payload : root).Clone();
+        }
+        catch (Exception ex) when (ex is HttpRequestException or OperationCanceledException &&
+            !ct.IsCancellationRequested && path is "market/search" or "market/detail" or "trade/get-quote")
+        {
+            throw new WatchableQuoteException("币安行情或询价请求超时、网络中断");
         }
         catch (Exception ex) when (ex is HttpRequestException or OperationCanceledException or JsonException)
         {
@@ -84,6 +101,12 @@ public sealed class BinancePrediction(HttpClient client, PredictionKeys keys, Fu
     private static decimal Number(JsonElement e, string field) =>
         decimal.TryParse(Text(e, field), NumberStyles.Float, CultureInfo.InvariantCulture, out var value)
             ? value : throw new ArgumentException("币安返回的金额或价格不完整");
+
+    // 起止价可能延迟发布，绝不能把缺失值解释为 BTC 价格 0。
+    private static decimal? BtcPrice(JsonElement detail, string field) =>
+        detail.TryGetProperty("variantData", out var variant) &&
+        decimal.TryParse(Text(variant, field), NumberStyles.Float, CultureInfo.InvariantCulture, out var price) && price > 0
+            ? price : null;
 
     /// <summary>缺失集合时不推测场次、钱包及交易方向。</summary>
     private static JsonElement[] Items(JsonElement e, string field) =>
@@ -157,7 +180,8 @@ public sealed class BinancePrediction(HttpClient client, PredictionKeys keys, Fu
         }
         if (sides.Count != 2 || sides[1].Token == sides[-1].Token || markets.Length == 2 && sides[1].Market == sides[-1].Market)
             throw new ArgumentException("上涨和下跌标的无法区分");
-        return new(target, topic, Text(detail, "title"), Text(detail, "description"), sides[1], sides[-1]);
+        return new(target, topic, Text(detail, "title"), Text(detail, "description"), sides[1], sides[-1],
+            BtcPrice(detail, "startPrice"));
     }
 
     /// <summary>获取指定本金的买入报价，逐字段核对钱包、方向、滑点、wei 金额及期限。</summary>
@@ -176,15 +200,32 @@ public sealed class BinancePrediction(HttpClient client, PredictionKeys keys, Fu
             !string.Equals(Text(q, "walletAddress"), keys.Address, StringComparison.OrdinalIgnoreCase) ||
             side.External.Length > 0 && Text(q, "marketExtId") != side.External)
             throw new ArgumentException("币安报价与请求不符，已停止下单");
+        // BUY 的 amountOut / minReceive / feeAmount 都以份额计，amountIn 才是 USDT。
         return new(round.Target, direction, amount, Number(q, "averagePrice"), Number(q, "amountOut") / Unit,
-            Number(q, "minReceive") / Unit, Number(q, "feeAmount") / Unit, Math.Min(Id(q, "expireAt"), Engine.Now + 30000),
-            Text(q, "quoteId"), round);
+            Number(q, "minReceive") / Unit, Number(q, "feeAmount") / Unit, Math.Min(Id(q, "expireAt"), (clock?.Invoke() ?? Engine.Now) + 30000),
+            Text(q, "quoteId"), round, Id(q, "timestamp"));
+    }
+
+    /// <summary>模拟手动确认和自动命中共用。仅当价格在传输中已过期或接近过期时，再取一次价。</summary>
+    public async Task<TradeQuote> PaperQuote(PredictionRound round, int direction, decimal amount, TradePlan plan,
+        bool automatic, CancellationToken ct)
+    {
+        for (int attempt = 0; ; attempt++)
+        {
+            ct.ThrowIfCancellationRequested();
+            TradeQuote.CheckWindow(round.Target, automatic, clock?.Invoke() ?? Engine.Now);
+            var price = (await Quote(round, direction, amount, plan, ct)).AsPaper();
+            var now = clock?.Invoke() ?? Engine.Now;
+            if (attempt == 0 && price.Expires <= now + 250) continue;
+            price.Check(false, automatic, plan, now);
+            return price;
+        }
     }
 
     /// <summary>仅用预测钱包余额执行一次市价全成或撤单，返回编号仅代表受理。</summary>
-    public async Task<string> Buy(TradeQuote quote, TradePlan plan, CancellationToken ct)
+    public async Task<string> Buy(TradeQuote quote, TradePlan plan, CancellationToken ct, bool automatic = false, bool followup = false)
     {
-        quote.Check(true, false, plan, clock?.Invoke() ?? Engine.Now);
+        quote.Check(true, automatic, plan, clock?.Invoke() ?? Engine.Now, followup);
         var result = await Request("trade/place-order-bundle", new()
         {
             ["walletId"] = keys.WalletId, ["walletAddress"] = keys.Address, ["quoteId"] = quote.QuoteId!,
@@ -195,8 +236,18 @@ public sealed class BinancePrediction(HttpClient client, PredictionKeys keys, Fu
         return id.Length is > 0 and <= 128 ? id : throw new ArgumentException("未返回有效订单编号");
     }
 
+    private static string FirstText(JsonElement e, params string[] fields)
+    {
+        foreach (var field in fields)
+        {
+            var value = Text(e, field);
+            if (!string.IsNullOrWhiteSpace(value)) return value;
+        }
+        return "";
+    }
+
     /// <summary>只从账户订单历史按官方订单号匹配成交，不按金额或时间猜测。</summary>
-    public async Task<(string Status, decimal Amount, decimal Shares)?> Receipt(string order, long topic, long market, CancellationToken ct, long? target = null)
+    public async Task<PredictionReceipt?> Receipt(string order, long topic, long market, CancellationToken ct, long? target = null)
     {
         var args = new Dictionary<string, string> { ["walletAddress"] = keys.Address, ["limit"] = "100" };
         if (target != null)
@@ -215,7 +266,9 @@ public sealed class BinancePrediction(HttpClient client, PredictionKeys keys, Fu
                 if (Text(o, "orderId") != order || Id(o, "marketTopicId") != topic || Id(o, "marketId") != market || Text(o, "side") != "BUY") continue;
                 var status = Text(o, "status");
                 if (Id(o, "terminalTime") <= 0 && status is not ("CLOSED" or "FILLED" or "CANCELED" or "CANCELLED" or "REJECTED" or "EXPIRED")) return null;
-                return (status, Number(o, "filledUsdtAmount"), Number(o, "filledShareQty"));
+                var code = FirstText(o, "failureCode", "failCode", "rejectCode", "errorCode", "reasonCode", "code");
+                var reason = FirstText(o, "failureReason", "failReason", "rejectReason", "errorMessage", "errorMsg", "rejectMsg", "msg", "message", "reason", "statusReason");
+                return new PredictionReceipt(status, Number(o, "filledUsdtAmount"), Number(o, "filledShareQty"), code, reason);
             }
             offset += page.Length;
             if (page.Length == 0 || offset >= Id(orders, "total")) return null;
@@ -224,16 +277,21 @@ public sealed class BinancePrediction(HttpClient client, PredictionKeys keys, Fu
     }
 
     /// <summary>以官方已结算状态和目标 token 的每份兑付值为准，支持多方向拆分兑付。</summary>
-    public async Task<decimal?> Resolution(long topic, long market, string token, long target, CancellationToken ct)
+    public async Task<PredictionSettlement?> Settlement(long topic, long market, string token, long target, CancellationToken ct)
     {
         var d = await Detail(topic, ct);
-        if (!Matches(d, target) || Id(d, "marketTopicId") != topic) return null;
-        var m = Items(d, "markets").FirstOrDefault(x => Id(x, "marketId") == market && Text(x, "status") == "RESOLVED");
-        var outcome = Items(m, "outcomes").FirstOrDefault(x => Text(x, "tokenId") == token);
-        return Text(outcome, "winner") switch
+        if (!Matches(d, target) || Id(d, "marketTopicId") != topic || market <= 0 || string.IsNullOrWhiteSpace(token))
+            return null;
+        var markets = Items(d, "markets").Where(x => Id(x, "marketId") == market).ToArray();
+        if (markets.Length != 1 || Text(markets[0], "status") != "RESOLVED") return null;
+        var outcomes = Items(markets[0], "outcomes").Where(x => Text(x, "tokenId") == token).ToArray();
+        if (outcomes.Length != 1) return null;
+        var outcome = outcomes[0];
+        decimal? payout = Text(outcome, "winner") switch
         {
             "True" when Number(outcome, "price") is > 0 and <= 1 => Number(outcome, "price"),
             "False" => 0, _ => null
         };
+        return payout == null ? null : new(payout.Value, BtcPrice(d, "startPrice"), BtcPrice(d, "endPrice"));
     }
 }

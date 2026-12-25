@@ -11,7 +11,8 @@ public sealed record Bar
     public decimal H { get; init; }
     public decimal L { get; init; }
     public decimal C { get; init; }
-    public decimal Volume { get; init; }
+    public decimal? Volume { get; init; }
+    public bool IsClosed { get; init; } = true;
     public decimal Buy { get; init; }
     public long Trades { get; init; }
     public decimal? Oi { get; init; }
@@ -72,13 +73,21 @@ public sealed record Node(string Op, string Key = "", decimal Value = 0, Node[]?
 
 /// <summary>可保存、回测和发布的完整策略定义。行情分类由上一根收盘时刻决定。</summary>
 public sealed record Rule(string Name, string Regime, Node Up, Node Down,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] R2Spec? R2 = null)
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] R2Spec? R2 = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] KSpec? Btc5K = null)
 {
     /// <summary>限制输入规模并检查双向条件。</summary>
     public void Check()
     {
         if (string.IsNullOrWhiteSpace(Name) || Name.Length > 64 || Regime is not ("全部" or "上涨" or "下跌" or "震荡"))
             throw new ArgumentException("请检查策略名称和行情");
+        if (Btc5K != null)
+        {
+            if (R2 != null || Regime != "全部" || !KRules.IsKnown(Btc5K) ||
+                Up != new Node("=", Btc5K.Code, 1) || Down != new Node("=", Btc5K.Code, -1))
+                throw new ArgumentException("BTC5-K 固定规则定义无效");
+            return;
+        }
         Up.Check(); Down.Check();
         if (Up.Leaves().Count() + Down.Leaves().Count() > 64) throw new ArgumentException("最多 64 条条件");
     }
@@ -124,11 +133,12 @@ public static class Engine
         var z = bars[i]; var t = z.T;
         // 严格准入仅用于 BTC5-R2。原策略照旧使用各自需要的指标和三值逻辑。
         bool valid = t >= 0 && t % Step == 0 && t + Step <= at && z.Buy >= 0 && z.Buy < z.Volume;
-        decimal mean = 0, variance = 0, tr = 0, rise = 0, move = 0, vol = 0, net = 0, trades = 0;
+        decimal mean = 0, variance = 0, tr = 0, rise = 0, move = 0, trades = 0;
+        decimal? vol = 0, net = 0;
         for (int k = 0; k <= 20; k++)
         {
             var a = bars[i - k];
-            if (a.T != t - k * Step || a.Received > at || a.C <= 0) return null;
+            if (!a.IsClosed || a.T != t - k * Step || a.Received > at || a.C <= 0) return null;
             valid &= a.Venue == "F" && a.L > 0 && a.L <= a.C && a.C <= a.H && a.Trades >= 0;
             if (k < 20) mean += a.C / 20;
             if (k > 0) trades += a.Trades;
@@ -154,7 +164,7 @@ public static class Engine
         var hour = 100 * (z.C / bars[i - 12].C - 1);
         var p = bars[i - 1]; var pp = bars[i - 2];
         var sell = z.Volume - z.Buy;
-        return new(t + Step, hour >= .5m ? "上涨" : hour <= -.5m ? "下跌" : "震荡", new()
+        var values = new Dictionary<string, decimal?>
         {
             ["r"] = sell <= 0 ? null : z.Buy / sell,
             ["boll"] = .5m + (z.C - mean) / width,
@@ -171,7 +181,10 @@ public static class Engine
             ["close"] = z.C,
             ["oi"] = pp.Oi is > 0 && p.MetricAt <= at && pp.MetricAt <= at ? 100 * (p.Oi - pp.Oi) / pp.Oi : null,
             ["top"] = p.MetricAt <= at ? p.TopRatio : null
-        }, new R2Inputs(valid, synced));
+        };
+        KRules.AddFeatures(bars, i, at, values);
+        var regime = KRules.Regime(z.C, bars[i - 12].C) switch { "UP" => "上涨", "DOWN" => "下跌", _ => "震荡" };
+        return new(t + Step, regime, values, new R2Inputs(valid, synced));
     }
 
     /// <summary>从文档建立六个可编辑模板，百分比用百分数表示。</summary>

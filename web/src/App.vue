@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, computed, onMounted, watch } from 'vue'
+import { ref, computed, onMounted, watch, defineAsyncComponent } from 'vue'
 import {
   Activity,
   LayoutDashboard,
@@ -9,6 +9,7 @@ import {
   ScanSearch,
   ScanLine,
   Layers3,
+  ChartPie,
   Bell,
   ShieldCheck,
   Database,
@@ -38,6 +39,7 @@ import {
   diagnosisVersion,
   comparisonVersion,
   dir,
+  verdict,
   type Data,
 } from './data'
 import { useList, signalFilter } from './lists'
@@ -51,6 +53,8 @@ import Strategies from './Strategies.vue'
 import Research from './Research.vue'
 import Diagnostics from './Diagnostics.vue'
 import Operations from './Operations.vue'
+// 资金图表包仅在打开报表时加载，避免影响实时监控首屏。
+const Funds = defineAsyncComponent(() => import('./Funds.vue'))
 const nav = [
   '实时监控',
   '策略管理',
@@ -62,6 +66,7 @@ const nav = [
   '数据源与日志',
   '策略报表',
   '策略诊断',
+  '资金报表',
 ]
 const icons = [
   LayoutDashboard,
@@ -74,6 +79,7 @@ const icons = [
   Database,
   ChartColumnBig,
   ScanSearch,
+  ChartPie,
 ]
 const subtitles = [
   '查看最新行情、已收盘指标与策略信号',
@@ -86,6 +92,7 @@ const subtitles = [
   '查看行情连接、后台心跳和操作记录',
   '按当前启用版本统计实时命中和结算表现 · 北京时间',
   '用决策时的指标逐项核对涨跌条件 · BTCUSDT 5 分钟',
+  '预测市场订单 · 按下单时间统计 · 北京时间 · 单位 USDT',
 ]
 const password = ref(''),
   again = ref(''),
@@ -117,9 +124,10 @@ async function openLink() {
   if (!session.logged || !state.value.policy) return
   const hash = window.location.hash
   const match = /^#message\/(\d{1,18})$/.exec(hash)
-  if (!['#notifications', '#reports', '#diagnostics', '#compare', '#strategies', '#research', '#market'].includes(hash) && !match) return
-  if (hash === '#compare') comparisonVersion.value = versions.value.find(v => v.active)?.id || versions.value[0]?.id || -1
-  page.value = hash === '#market' ? 4 : hash === '#strategies' ? 1 : hash === '#reports' ? 8 : hash === '#diagnostics' ? 9 :
+  if (!['#notifications', '#reports', '#diagnostics', '#compare', '#strategies', '#research', '#market', '#funds'].includes(hash) && !match) return
+  if (hash === '#compare') comparisonVersion.value = versions.value.find(v => v.active && !v.rule.btc5K)?.id ||
+    versions.value.find(v => !v.rule.btc5K)?.id || -1
+  page.value = hash === '#funds' ? 10 : hash === '#market' ? 4 : hash === '#strategies' ? 1 : hash === '#reports' ? 8 : hash === '#diagnostics' ? 9 :
     hash === '#compare' || hash === '#research' ? 2 : 5
   message.value = undefined
   if (match) {
@@ -139,8 +147,12 @@ const hub = new HubConnectionBuilder()
 async function update() {
   if (!session.logged || loading.value) return
   loading.value = true
+  const revision = state.value.trading?.revision
   try {
-    state.value = await api('state')
+    const next = await api('state')
+    // 轮询期间若用户刚调整名单，不让较早的响应覆盖已确认的开关状态。
+    if (revision !== state.value.trading?.revision) next.trading = state.value.trading
+    state.value = next
     err.value = ''
   } catch (e) {
     err.value = (e as Error).message
@@ -255,7 +267,7 @@ watch(page, () => window.scrollTo(0, 0))
         <div class="logo"><Activity /></div>
         <div><b>Signal Lab</b><small>BTC 预测实验室</small></div>
       </div>
-      <template v-for="i in [0, 1, 9, 2, 3, 8, 4, 5, 6, 7]" :key="i">
+      <template v-for="i in [0, 1, 9, 2, 3, 8, 4, 10, 5, 6, 7]" :key="i">
         <div class="group" v-if="i === 0 || i === 4">
           {{ i === 0 ? 'WORKSPACE　工作台' : 'OPERATIONS　运维' }}
         </div>
@@ -298,6 +310,7 @@ watch(page, () => window.scrollTo(0, 0))
           <button v-if="page === 0" @click="update">
             <RefreshCw />更新于 {{ date(state.now, true).slice(11) }}
           </button>
+          <button v-if="page === 10" @click="page = 4"><Layers3 />预测市场</button>
         </div>
         <p v-if="err || !healthy('worker') || !fresh" class="notice alert">
           {{
@@ -420,7 +433,8 @@ watch(page, () => window.scrollTo(0, 0))
                   <SearchBox v-model="recentHits.keyword" placeholder="查询策略或方向" />
                 </div>
                 <div v-for="h in recentHits.all" :key="h.version" class="kv">
-                  {{ h.name }} v{{ h.rev }} <small v-if="h.r2">{{ h.r2.primary }}</small><b>{{ dir(h.direction) }}</b>
+                  {{ h.name }} v{{ h.rev }} <small v-if="h.r2">{{ h.r2.primary }}</small>
+                  <b>{{ dir(h.direction) }}<template v-if="state.latest.outcome != null"> · {{ verdict(h.direction, state.latest.outcome, h.kCode) }}</template></b>
                 </div>
                 <small v-if="!recentHits.all.length">没有匹配的策略</small>
                 <p>{{ state.latest.reason }} · {{ dir(state.latest.outcome) }}</p></template
@@ -445,7 +459,7 @@ watch(page, () => window.scrollTo(0, 0))
         </template>
         <Strategies v-else-if="page === 1" /><Research v-else-if="page === 2" /><Report
           v-else-if="page === 8"
-        /><Diagnostics v-else-if="page === 9" /><Operations v-else :key="page" />
+        /><Diagnostics v-else-if="page === 9" /><Funds v-else-if="page === 10" /><Operations v-else :key="page" />
       </div>
     </main>
     <el-dialog :model-value="!!message" @close="message = undefined" title="消息详情" width="540px">

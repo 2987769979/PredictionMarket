@@ -6,7 +6,7 @@ const props = defineProps<{ levels: Data[]; live?: boolean }>()
 /** 统一展示实时分流和历史模拟，只保留互斥的等级行。零样本不显示虚假的正确率。 */
 const rows = computed(() => ['HIGH','NORMAL','LOG_ONLY','MUTED'].map(level => {
   const found = props.levels.find(x => (x.levelCode ?? x.level) === level)
-  return { level, total:0, wins:0, losses:0, ties:0, ...found } as Data
+  return { level, total:0, wins:0, losses:0, ...found } as Data
 }).filter(r => r.level !== 'MUTED' || r.total))
 const candidates = computed(() => rows.value[0].total + rows.value[1].total)
 const max = computed(() => Math.max(1,...rows.value.map(r => r.total)))
@@ -24,8 +24,8 @@ function rate(n: number, total: number) { return total ? (n+' / '+total+' · '+p
     <div class="scroll">
       <table>
         <thead>
-          <tr><th>等级</th><th>窗口数</th><th>正确 / 错误</th><th>正确率</th><th>平局{{ live ? ' / 待结算' : '' }}</th>
-            <template v-if="live"><th>入队</th><th>提交系统</th><th>悬浮窗显示</th><th>微信确认送达</th></template>
+          <tr><th>等级</th><th>窗口数</th><th>正确 / 错误</th><th>正确率</th>
+            <template v-if="live"><th>待结算</th><th>入队</th><th>提交系统</th><th>悬浮窗显示</th><th>微信确认送达</th></template>
           </tr>
         </thead>
         <tbody>
@@ -34,8 +34,8 @@ function rate(n: number, total: number) { return total ? (n+' / '+total+' · '+p
             <td>{{ r.total }}<div class="bar"><i :style="{width:r.total/max*100+'%'}" /></div></td>
             <td>{{ r.wins }} / {{ r.losses }}</td>
             <td class="up">{{ pct(r.wins+r.losses ? r.wins/(r.wins+r.losses) : null) }}</td>
-            <td>{{ r.ties }}{{ live ? ' / '+(r.pending || 0) : '' }}</td>
             <template v-if="live">
+              <td>{{ r.pending || 0 }}</td>
               <td>{{ ['HIGH','NORMAL'].includes(r.level) ? r.queued || 0 : '—' }}</td>
               <td>{{ rate(r.nativeSubmitted,r.nativeCount) }}</td>
               <td>{{ rate(r.shown,r.floatingCount) }}</td>
@@ -46,7 +46,7 @@ function rate(n: number, total: number) { return total ? (n+' / '+total+' · '+p
       </table>
     </div>
     <p class="hint" v-if="exclusions">{{ exclusions }}</p>
-    <p class="hint">每期只归入一个等级。
+    <p class="hint">每期只归入一个等级，平盘计为错误。
       <template v-if="live">按所选日期和当时的订阅统计，含已停用版本，不受策略名称筛选影响。暂停、限额等会影响入队数。各通道以入队任务为分母，微信只计成功回执，未确认不代表失败。</template>
       <template v-else>模拟三套全开和默认通知设置。普通提醒已扣除重点提醒，触发次数不代表实际发送次数。</template>
     </p>

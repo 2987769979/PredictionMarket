@@ -17,6 +17,7 @@ import {
   versions,
   date,
   dir,
+  verdict,
   windowText,
   healthy,
   fmt,
@@ -116,22 +117,25 @@ function hits(s: Data, filter: Data): Data[] {
   const results: Record<string, string> = {
     win: '正确',
     loss: '错误',
+    tie: '平盘',
     pending: '待结算',
-    tie: '平局',
     conflict: '冲突',
   }
   return (JSON.parse(s.hits) as Data[]).filter(
     (h) =>
       (!filter.version || h.version === filter.version) &&
-      (!filter.status || verdict(h.direction, s.outcome) === results[filter.status]),
+      (!filter.status || verdict(h.direction, s.outcome, h.kCode) === results[filter.status]),
   )
-}
-/** 逐策略比较结算方向，保留平局和双向命中。 */
-function verdict(d: number, o: number) {
-  return o == null ? '待结算' : d === 2 ? '冲突' : o === 0 ? '平局' : d === o ? '正确' : '错误'
 }
 /** 解析最新快照，缺失指标显示为不可用。 */
 const snapshot = computed(() => (detail.value ? JSON.parse(detail.value.snapshot) : null))
+const kValues = computed(() => snapshot.value?.frame.values)
+const kLevels: Record<string, string> = {
+  NONE: '未触发', LOG_ONLY: '仅记录', READY: '参与通知', REPLAY: '补数仅记录', CONFLICT: '方向冲突',
+}
+function signalText(d: number | null) {
+  return d == null ? '不可用' : d === 0 ? '未触发' : dir(d)
+}
 </script>
 <template>
   <template v-if="page === 3">
@@ -146,8 +150,8 @@ const snapshot = computed(() => (detail.value ? JSON.parse(detail.value.snapshot
           <b>{{ s.name }} v{{ s.rev }}</b>
           <strong>{{ s.n ? pct(s.wins / s.n) : '—' }}</strong
           ><small
-            >{{ s.wins }} / {{ s.n }} · 待结算 {{ s.pending }} · 平局 {{ s.ties }} · 冲突
-            {{ s.conflicts }}</small
+            >{{ s.wins }} / {{ s.n }} · 错误 {{ s.losses }} · 待结算 {{ s.pending }} · 冲突
+            {{ s.conflicts }}<template v-if="s.ties"> · 单列平盘 {{ s.ties }}</template></small
           >
         </div>
       </div>
@@ -162,7 +166,7 @@ const snapshot = computed(() => (detail.value ? JSON.parse(detail.value.snapshot
             <tr>
               <th>预测窗口</th>
               <th>命中策略 / 结果</th>
-              <th>结算方向</th>
+              <th>实际走势</th>
               <th>通知决策</th>
               <th>详情</th>
             </tr>
@@ -176,7 +180,7 @@ const snapshot = computed(() => (detail.value ? JSON.parse(detail.value.snapshot
                   :key="h.version"
                   :style="{ fontWeight: filter.version === h.version ? 700 : 400 }"
                 >
-                  {{ h.name }} v{{ h.rev }} · {{ dir(h.direction) }} · {{ verdict(h.direction, s.outcome) }}
+                  {{ h.name }} v{{ h.rev }} · {{ dir(h.direction) }} · {{ verdict(h.direction, s.outcome, h.kCode) }}
                   <small v-if="h.r2">主来源 {{ r2Groups[h.r2.primary] }} · {{ h.r2.groups.join(' / ') }}</small>
                 </div>
               </td>
@@ -199,7 +203,21 @@ const snapshot = computed(() => (detail.value ? JSON.parse(detail.value.snapshot
             dir(detail.outcome)
           }}
         </p>
+        <p>结算来源 · BTCUSDT 永续代理　通知队列 · {{ delivery[detail.queue_status] || '未入队' }}</p>
         <p class="message">{{ detail.body }}</p>
+        <template v-if="snapshot.btc5K">
+          <h4>BTC5-K · {{ kLevels[snapshot.btc5K.level] }}</h4>
+          <div v-for="s in snapshot.btc5K.signals" :key="s.code" class="kv">
+            <b>{{ s.code === 'FIRST_K' ? 'K1' : s.code }} · {{ signalText(s.direction) }}</b>
+            <span>{{ s.reason || detail.reason }}</span>
+          </div>
+          <p>BACK {{ signalText(kValues.BACK) }} · A（R15）{{ signalText(kValues.R15) }} · B（EDGE）{{ signalText(kValues.EDGE) }}</p>
+          <p>上期 K {{ signalText(kValues.prevK) }} · 本期 K {{ signalText(kValues.K) }} · 首次 K1 {{ signalText(kValues.FIRST_K) }}</p>
+          <div class="kv"><span>前 12 根下界 / 上界</span><b>{{ fmt(kValues.channelLow) }} / {{ fmt(kValues.channelHigh) }}</b></div>
+          <div class="kv"><span>15 分钟价差 / ATR14（USDT）</span><b>{{ fmt(kValues.delta15) }} / {{ fmt(kValues.atr14, 4) }}</b></div>
+          <div class="kv"><span>%B / RSI6</span><b>{{ fmt(kValues.percentB, 6) }} / {{ fmt(kValues.rsi6, 4) }}</b></div>
+          <div class="kv"><span>报价成交额倍率</span><b>{{ fmt(kValues.volumeMultiple, 4) }}</b></div>
+        </template>
         <template v-if="snapshot.r2">
           <h4>BTC5-R2 · {{ r2Levels[snapshot.r2.level] }}</h4>
           <div v-for="s in snapshot.r2.signals" :key="s.code" class="kv">
@@ -266,6 +284,7 @@ const snapshot = computed(() => (detail.value ? JSON.parse(detail.value.snapshot
       <p class="hint">
         同一组内需要全部同向，不同组满足任一组即可。只有启用并参与通知的策略计票。V2 和 S3 同窗合计一票，同一组合只能选其一。
         涉及 BTC5-R2 提醒的方向冲突只记录，其他策略仍按原规则发送冲突提醒。
+        BTC5-K 同向合并，出现反向时只记录 BTC5-K 信号，已有策略照常判断。
       </p>
       <button class="primary" @click="save"><Save />保存触发规则</button>
     </section>

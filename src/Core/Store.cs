@@ -59,6 +59,13 @@ public static class Store
                 db.Put("BTC5-R2.v1", Pack(ids), tx);
                 tx.Commit();
             }
+            if (db.Get("BTC5-K.v1") == null)
+            {
+                using var tx = db.BeginTransaction();
+                var ids = KRules.Templates().Select(r => InsertRule(db, tx, 0, r, false)).ToArray();
+                db.Put("BTC5-K.v1", Pack(ids), tx);
+                tx.Commit();
+            }
         }
         finally { db.Execute("DO RELEASE_LOCK('signal_lab_migration')"); }
     }
@@ -76,6 +83,9 @@ public static class Store
     /// <summary>新建策略或追加不可变草稿。在策略行上加锁，防止版本号冲突。</summary>
     public static int SaveRule(MySqlConnection db, MySqlTransaction tx, int sid, Rule rule, bool notify = true)
     {
+        if (rule.Btc5K != null || sid != 0 && db.ExecuteScalar<int>(
+            "SELECT COUNT(*) FROM versions WHERE sid=@sid AND definition->>'$.btc5K.ruleSet'='BTC5-K'", new { sid }, tx) > 0)
+            throw new ArgumentException("BTC5-K v1 为系统固定版本，不能修改");
         if (rule.R2 != null || sid != 0 && db.ExecuteScalar<int>(
             "SELECT COUNT(*) FROM versions WHERE sid=@sid AND definition->>'$.r2.ruleSet'='BTC5-R2'", new { sid }, tx) > 0)
             throw new ArgumentException("BTC5-R2 为固定版本，请在参数对比中试算，或复制为独立普通策略");
@@ -101,7 +111,7 @@ public static class Store
         .Select(x => new VersionInfo((int)x.id, (int)x.sid, (int)x.rev, Read<Rule>((string)x.definition), x.active_id != null && (int)x.active_id == (int)x.id,
             Convert.ToBoolean((object)x.notify), x.tested == null ? null : Read<Score>((string)x.tested))).ToArray();
 
-    /// <summary>批量参数化写入，忽略重复收盘数据，只补充缺失的持仓指标。</summary>
+    /// <summary>批量参数化写入，重复数据只补充缺失的成交额和持仓指标。</summary>
     public static void WriteBars(this MySqlConnection db, IEnumerable<Bar> bars)
     {
         foreach (var part in bars.Chunk(400))
@@ -111,14 +121,15 @@ public static class Store
             for (int i = 0; i < part.Length; i++)
             {
                 var b = part[i];
-                if (b.T % Engine.Step != 0 || b.C <= 0 || b.O <= 0 || b.L > Math.Min(b.O, b.C) || b.H < Math.Max(b.O, b.C) || b.Buy < 0 || b.Volume < b.Buy || b.Trades < 0)
+                decimal? quote = b.Volume >= 0 ? b.Volume : null;
+                if (!b.IsClosed || b.T % Engine.Step != 0 || b.L <= 0 || b.L > Math.Min(b.O, b.C) || b.H < Math.Max(b.O, b.C) || b.Buy < 0 || quote < b.Buy || b.Trades < 0)
                     throw new ArgumentException($"K 线字段异常 {b.T}");
-                object?[] fields = [b.Venue, b.T, b.O, b.H, b.L, b.C, b.Volume, b.Buy, b.Trades, b.Oi, b.TopRatio, b.Received, b.MetricAt, b.Source];
+                object?[] fields = [b.Venue, b.T, b.O, b.H, b.L, b.C, quote, b.Buy, b.Trades, b.Oi, b.TopRatio, b.Received, b.MetricAt, b.Source];
                 var names = fields.Select((value, index) => { var name = $"p{i}_{index}"; args.Add(name, value); return "@" + name; });
                 rows.Add("(@sym,@ms," + string.Join(",", names) + ")");
             }
             db.Execute("INSERT INTO bars(symbol,period_ms,venue,t,o,h,l,c,volume,buy,trades,oi,top_ratio,received,metric_at,source) VALUES " +
-                string.Join(",", rows) + " AS incoming ON DUPLICATE KEY UPDATE metric_at=IF(bars.oi IS NULL AND incoming.oi IS NOT NULL,incoming.metric_at,bars.metric_at),oi=COALESCE(bars.oi,incoming.oi),top_ratio=COALESCE(bars.top_ratio,incoming.top_ratio)", args);
+                string.Join(",", rows) + " AS incoming ON DUPLICATE KEY UPDATE volume=COALESCE(bars.volume,incoming.volume),metric_at=IF(bars.oi IS NULL AND incoming.oi IS NOT NULL,incoming.metric_at,bars.metric_at),oi=COALESCE(bars.oi,incoming.oi),top_ratio=COALESCE(bars.top_ratio,incoming.top_ratio)", args);
         }
     }
 
@@ -132,7 +143,7 @@ public static class Store
     {
         using var file = File.OpenText(path);
         var columns = file.ReadLine()!.Split(',').Select((name, i) => (name, i)).ToDictionary(x => x.name, x => x.i);
-        if (!columns.ContainsKey("futures_quote_volume")) throw new ArgumentException("需要 BTC_30d_extended 格式");
+        if (!columns.ContainsKey("open_timestamp_ms")) throw new ArgumentException("需要 BTC_30d_extended 格式");
         while (file.ReadLine() is string line)
         {
             if (string.IsNullOrWhiteSpace(line)) continue;
@@ -153,7 +164,7 @@ public static class Store
                     C = Required("close"),
                     H = Required("high"),
                     L = Required("low"),
-                    Volume = Required("quote_volume"),
+                    Volume = Field(v + "_quote_volume") is decimal q && q >= 0 ? q : null,
                     Buy = Required("taker_buy_quote"),
                     Trades = (long)Required("trade_count"),
                     Oi = v == "spot" ? null : Field("sum_open_interest"),

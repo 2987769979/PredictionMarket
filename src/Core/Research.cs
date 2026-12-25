@@ -21,6 +21,8 @@ public record RunRequest(long Start, long End, int[] Ids, Axis[] Axes,
             throw new ArgumentException("请选择已收盘、按 5 分钟对齐的时间范围，单次最长 366 天");
         if (Ids == null || Axes == null || Ids.Length is < 1 or > 64 || Ids.Distinct().Count() != Ids.Length || Ids.Any(x => !versions.Any(v => v.Id == x)))
             throw new ArgumentException("请选择有效策略版本");
+        if (!UpdatesVersions && versions.Any(v => Ids.Contains(v.Id) && v.Rule.Btc5K != null))
+            throw new ArgumentException("BTC5-K v1 为固定规则，仅支持普通回测");
         if (Candidates != null)
         {
             if (Ids.Length != 1 || Axes.Length != 0) throw new ArgumentException("参数对比仅支持一个基准版本，不能混用参数搜索");
@@ -43,7 +45,7 @@ public record RunRequest(long Start, long End, int[] Ids, Axis[] Axes,
     }
 }
 
-/// <summary>分组成绩，平局和冲突不进入准确率分母，置信区间按 Wilson 95% 计算。</summary>
+/// <summary>BTC5-K 单列平盘，其余策略保持原口径。置信区间按 Wilson 95% 计算。</summary>
 public record Score(int Total, int N, int Wins, int Ties, int Conflicts, int Missing, int TrainN, int TrainWins, int TestN, int TestWins, int MaxWin, int MaxLoss)
 {
     public decimal? Accuracy => N > 0 ? (decimal)Wins / N : null;
@@ -78,7 +80,7 @@ public static class Research
         for (int i = 20; i < bars.Length - 1; i++)
         {
             var next = bars[i + 1];
-            if (next.T < start || next.T >= end || next.T != bars[i].T + Engine.Step) continue;
+            if (!next.IsClosed || next.T < start || next.T >= end || next.T != bars[i].T + Engine.Step) continue;
             if (Engine.Calculate(bars, i, spot) is Frame f) samples.Add(new(f, Math.Sign(next.C - next.O)));
         }
         return samples.ToArray();
@@ -98,7 +100,7 @@ public static class Research
         var results = new Dictionary<string, Score>();
         foreach (var group in new[] { "全部", "上涨", "下跌", "震荡" })
         {
-            int n = 0, w = 0, tn = 0, tw = 0, total = 0, miss = 0, ties = 0, conf = 0, win = 0, loss = 0, mw = 0, ml = 0;
+            int n = 0, w = 0, tn = 0, tw = 0, total = 0, miss = 0, conf = 0, ties = 0, win = 0, loss = 0, mw = 0, ml = 0;
             foreach (var (frame, actual, direction) in rows)
             {
                 if (group != "全部" && frame.Regime != group) continue;
@@ -106,7 +108,7 @@ public static class Research
                 if (direction == null) { miss++; continue; }
                 if (direction == 0) continue;
                 if (direction == 2) { conf++; continue; }
-                if (actual == 0) { ties++; continue; }
+                if (actual == 0 && rule.Btc5K != null) { ties++; continue; }
                 n++; bool correct = actual == direction;
                 if (correct) { w++; mw = Math.Max(mw, ++win); loss = 0; } else { ml = Math.Max(ml, ++loss); win = 0; }
                 if (frame.Target >= split) { tn++; if (correct) tw++; }
@@ -148,8 +150,8 @@ public static class Research
                 R2Rules.Evaluate(r, x.Frame, spot)).ToArray(), spot), x.Actual))
             .GroupBy(x => x.Route.Level).Select(g => new R2Bucket(g.Key, g.Count(),
                 g.Count(x => x.Route.Direction is 1 or -1 && x.Route.Direction == x.Actual),
-                g.Count(x => x.Route.Direction is 1 or -1 && x.Route.Direction == -x.Actual),
-                g.Count(x => x.Route.Direction is 1 or -1 && x.Actual == 0))).ToArray();
+                g.Count(x => x.Route.Direction is 1 or -1 && x.Route.Direction != x.Actual),
+                0)).ToArray();
     }
 
     /// <summary>后台处理持久化回测任务，仅普通回测可为原版本取得发布资格。</summary>

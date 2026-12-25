@@ -1,0 +1,28 @@
+{
+  "ruleSet": "BTC5-K",
+  "version": 1,
+  "symbol": "BTCUSDT",
+  "instrument": "USDT_PERPETUAL",
+  "intervalMs": 300000,
+  "windowBars": 21,
+  "closedBarsOnly": true,
+  "indicators": {
+    "priorChannel": {"bars": 12, "includeSignal": false, "strictBreach": true, "strictCloseInside": true, "ignoreDoubleBreach": true},
+    "delta": {"bars": 3, "source": "CLOSE"},
+    "atr": {"period": 14, "method": "SMA_TR", "factor": 1.0, "unit": "USDT"},
+    "boll": {"period": 20, "sd": "POPULATION", "factor": 2, "pctBLow": 0.1, "pctBHigh": 0.9},
+    "rsi": {"period": 6, "method": "SIMPLE", "low": 30, "high": 70, "flat": 50},
+    "volume": {"field": "quoteVolume", "unit": "USDT", "precedingBars": 20, "includeSignalInMean": false, "minMultiple": 1.5},
+    "regime": {"bars": 12, "upPercent": 0.5, "downPercent": -0.5, "filter": false}
+  },
+  "rules": [
+    {"id": "FIRST_K", "label": "K1 区间收回首次提醒", "operation": "FIRST_SAME_DIRECTION", "input": "K", "previous": "K[t-1]", "delivery": "LOG_ONLY"},
+    {"id": "K", "label": "区间收回加任一同向确认", "operation": "ANY_MATCH", "required": "BACK", "matchAny": ["R15", "EDGE"], "delivery": "LOG_ONLY"},
+    {"id": "RUN3_Q", "label": "连续三根同色放量反转", "operation": "REVERSE_COLOR_RUN", "minBars": 3, "requireVolume": true, "delivery": "LOG_ONLY"},
+    {"id": "RUN4", "label": "连续四根同色反转", "operation": "REVERSE_COLOR_RUN", "minBars": 4, "requireVolume": false, "delivery": "LOG_ONLY"},
+    {"id": "BACK", "label": "突破前高或前低后收回", "operation": "CHANNEL_REENTRY", "delivery": "LOG_ONLY"},
+    {"id": "R15", "label": "15分钟价格偏离反转", "operation": "REVERSE_DELTA_ATR", "delivery": "LOG_ONLY"}
+  ],
+  "auditColumns": {"R_B": ["BACK","R15"], "E_B": ["BACK","EDGE"], "K_BOTH": ["BACK","R15","EDGE"]},
+  "notificationDefaults": {"enabled": false, "ttlSeconds": 30, "mergeSameDirection": true, "oppositeDirections": "LOG_CONFLICT_ONLY", "allowReplayDelivery": false}
+}

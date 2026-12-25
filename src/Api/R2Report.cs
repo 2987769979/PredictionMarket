@@ -20,9 +20,9 @@ static class R2Report
                   AND (@end IS NULL OR d.target<@end) AND d.snapshot->>'$.r2.level' IS NOT NULL
             )
             SELECT w.tier levelCode, COUNT(*) total,
-                SUM(IF(w.outcome<>0 AND w.direction=w.outcome,1,0)) wins,
-                SUM(IF(w.outcome<>0 AND w.direction=-w.outcome,1,0)) losses,
-                SUM(IF(w.outcome=0,1,0)) ties, SUM(w.outcome IS NULL) pending,
+                SUM(IF(w.direction IN ('1','-1') AND w.direction=w.outcome,1,0)) wins,
+                SUM(IF(w.direction IN ('1','-1') AND w.direction<>w.outcome,1,0)) losses,
+                0 ties, SUM(w.outcome IS NULL) pending,
                 COUNT(o.id) queued, COUNT(n.message_id) nativeCount, SUM(IF(n.status='submitted',1,0)) nativeSubmitted,
                 COUNT(f.message_id) floatingCount, SUM(IF(f.status='submitted',1,0)) shown,
                 COUNT(p.message_id) wechatCount, SUM(IF(c.state='delivered',1,0)) delivered
@@ -41,7 +41,7 @@ static class R2Report
             WITH matched AS (
               SELECT s.target, GROUP_CONCAT(s.version_id ORDER BY s.version_id) ids,
                      CASE WHEN MAX(s.direction)=2 OR MIN(s.direction)<>MAX(s.direction) THEN 'conflict'
-                          WHEN MAX(d.outcome) IS NULL THEN 'pending' WHEN MAX(d.outcome)=0 THEN 'tie'
+                          WHEN MAX(d.outcome) IS NULL THEN 'pending'
                           WHEN MAX(s.direction)=MAX(d.outcome) THEN 'win' ELSE 'loss' END verdict
               FROM signals s JOIN decisions d USING (symbol,period_ms,target)
               JOIN versions v ON v.id=s.version_id JOIN strategies a ON a.id=v.sid AND a.active_id=v.id
@@ -50,7 +50,7 @@ static class R2Report
               GROUP BY s.target
             )
             SELECT ids,COUNT(*) total,SUM(verdict='win') wins,SUM(verdict='loss') losses,
-                SUM(verdict='pending') pending,SUM(verdict='tie') ties,SUM(verdict='conflict') conflicts
+                SUM(verdict='pending') pending,0 ties,SUM(verdict='conflict') conflicts
             FROM matched GROUP BY ids
             """, args, tx).ToArray();
         tx.Commit();

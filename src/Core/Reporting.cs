@@ -15,7 +15,7 @@ public sealed class StrategyStats
     public long Ties { get; init; }
     public long Conflicts { get; init; }
     public long N => Wins + Losses;
-    public long Total => N + Pending + Ties + Conflicts;
+    public long Total => N + Pending + Conflicts + Ties;
     public decimal? Accuracy => N > 0 ? (decimal)Wins / N : null;
     public decimal? ErrorRate => N > 0 ? (decimal)Losses / N : null;
 }
@@ -33,11 +33,11 @@ public readonly record struct QueryRange(long? Start, long? End)
 /// <summary>报表和窗口查询共用同一分类顺序，确保明细能逐条核对。</summary>
 public static class Reporting
 {
-    // 同一策略的双向命中属于冲突，跨策略意见相反时仍按各自方向独立判定。
+    // 仅 BTC5-K 将目标平盘单列，不能回写其他策略的历史判定。
     public const string Outcome = """
         CASE WHEN d.outcome IS NULL THEN 'pending'
              WHEN s.direction = 2 THEN 'conflict'
-             WHEN d.outcome = 0 THEN 'tie'
+             WHEN d.outcome = 0 AND v.definition->>'$.btc5K.ruleSet' = 'BTC5-K' THEN 'tie'
              WHEN s.direction = d.outcome THEN 'win'
              ELSE 'loss' END
         """;
@@ -49,8 +49,8 @@ public static class Reporting
         return db.Query<StrategyStats>($"""
             WITH classified AS (
                 SELECT s.version_id, {Outcome} AS verdict
-                FROM signals s JOIN decisions d USING(symbol,period_ms,target)
-                WHERE s.symbol=@symbol AND s.period_ms=@step
+                FROM signals s JOIN decisions d USING(symbol,period_ms,target) JOIN versions v ON v.id=s.version_id
+                WHERE s.symbol=@symbol AND s.period_ms=@step AND s.direction<>0
                   AND (@start IS NULL OR s.target>=@start) AND (@end IS NULL OR s.target<@end)
             ), counts AS (
                 SELECT version_id, SUM(verdict='pending') pending, SUM(verdict='tie') ties,

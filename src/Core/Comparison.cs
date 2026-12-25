@@ -51,7 +51,7 @@ public static class Comparison
 /// <summary>日均按所选完整时长折算。最长未触发只统计连续、可计算且未命中的窗口。</summary>
 public record ComparisonStats(int Hits, decimal PerDay, int QuietWindows, long? QuietStart, int Expected)
 {
-    /// <summary>平局和双向信号计为触发。缺指标、时间断档和命中都会中断连续未触发时间。</summary>
+    /// <summary>单向和双向信号均计为触发。缺指标、时间断档和命中都会中断连续未触发时间。</summary>
     public static ComparisonStats Measure(IEnumerable<(long Target, int? Direction)> windows, long start, long end)
     {
         int hits = 0, streak = 0, longest = 0;

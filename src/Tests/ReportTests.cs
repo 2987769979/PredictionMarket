@@ -8,21 +8,21 @@ public class ReportTests
     [Fact]
     public void 命中总数保留非判定类型()
     {
-        var row = new StrategyStats { Wins = 3, Losses = 1, Pending = 1, Conflicts = 1, Ties = 1 };
-        Assert.Equal(7, row.Total);
+        var row = new StrategyStats { Wins = 3, Losses = 1, Pending = 1, Conflicts = 1 };
+        Assert.Equal(6, row.Total);
         Assert.Equal(4, row.N);
         Assert.Equal(0.75m, row.Accuracy);
         Assert.Equal(0.25m, row.ErrorRate);
     }
 
-    /// <summary>暂无命中或仅有平局、冲突和待结算时不展示虚假的零正确率。</summary>
+    /// <summary>暂无命中或仅有冲突和待结算时不展示虚假的零正确率。</summary>
     [Theory]
     [InlineData(0)]
     [InlineData(1)]
     public void 无样本时比率为空(long n)
     {
-        var row = new StrategyStats { Pending = n, Ties = n, Conflicts = n };
-        Assert.Equal(3 * n, row.Total);
+        var row = new StrategyStats { Pending = n, Conflicts = n };
+        Assert.Equal(2 * n, row.Total);
         Assert.Null(row.Accuracy);
         Assert.Null(row.ErrorRate);
     }

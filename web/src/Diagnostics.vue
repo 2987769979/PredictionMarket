@@ -116,7 +116,7 @@ function title(path: string) {
   if (path === 'regime') return '行情为' + selected.value?.rule.regime
   const field = data.value?.labels[path]
   const group = selected.value?.rule.r2?.anyOf[Number(path.split('.')[1])-1]
-  return field ? (path.startsWith('up') ? '涨 · ' : '跌 · ') + (group ? r2Groups[group]+' · ' : '') + metrics[field.key] + ' ' + goal(field) : path
+  return field ? (path.startsWith('up') ? '涨 · ' : '跌 · ') + (group ? r2Groups[group]+' · ' : '') + (metrics[field.key] ?? field.key) + ' ' + goal(field) : path
 }
 const chart = useList(() => Object.entries(data.value?.counts || {}).map(([key, n]) =>
   ({ key, ...n as Data } as Data)).sort((a,b) => b.blocked - a.blocked || b.failed - a.failed), c => title(c.key), 10)
@@ -134,7 +134,8 @@ load()
           </el-select>
           <el-checkbox v-model="onlyActive" @change="reset(); load()">只看启用期间</el-checkbox>
         </div>
-        <button class="primary" :disabled="!version" @click="compareVersion(version)">对比该版本参数 <ArrowRight /></button>
+        <span v-if="selected?.rule.btc5K" class="pill">BTC5-K · 固定规则</span>
+        <button v-else class="primary" :disabled="!version" @click="compareVersion(version)">对比该版本参数 <ArrowRight /></button>
       </div>
       <div class="filters">
         <button v-for="n in [1, 7, 30]" :class="{selected:days===n}" @click="period(n)">{{ n===1 ? '近 24 小时' : '近 '+n+' 天' }}</button>
@@ -186,7 +187,7 @@ load()
                 {{ c.op==='all' ? '全部满足 AND' : '任一满足 OR' }} · {{ c.passed == null ? '数据不足' : c.passed ? '通过' : '未通过' }}
               </div>
               <div v-else class="line" :class="{almost:c.blocks}">
-                <span :style="{paddingLeft: Math.max(0,c.depth-1)*9+'px'}">{{ metrics[c.key] }}</span>
+                <span :style="{paddingLeft: Math.max(0,c.depth-1)*9+'px'}">{{ metrics[c.key] ?? c.key }}</span>
                 <b :title="String(c.actual ?? '缺少指标')">{{ c.actual == null ? '—' : fmt(c.actual,4)+unit(c.key) }}</b>
                 <span>{{ goal(c) }}</span>
                 <span :class="c.passed == null ? '' : c.passed ? 'up':'down'">{{ c.passed == null ? '缺数据' : c.passed ? '满足' : c.blocks ? '差此项' : '未满足' }}</span>

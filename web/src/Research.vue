@@ -39,7 +39,10 @@ const ids = ref<number[]>(
 const mode = ref<'regular' | 'search' | 'compare'>(comparisonVersion.value ? 'compare' : 'regular')
 const search = computed(() => mode.value === 'search')
 const compare = computed(() => mode.value === 'compare')
-const baseId = ref(comparisonVersion.value || selectedRun.value || versions.value.find(v => v.active)?.id || versions.value[0]?.id)
+const adjustable = computed(() => versions.value.filter(v => !v.rule.btc5K))
+const kVersions = computed(() => versions.value.filter(v => v.rule.btc5K).map(v => v.id))
+const baseId = ref(comparisonVersion.value || adjustable.value.find(v => v.id === selectedRun.value)?.id ||
+  adjustable.value.find(v => v.active)?.id || adjustable.value[0]?.id)
 const base = computed(() => versions.value.find(v => v.id === baseId.value))
 const editor = ref<InstanceType<typeof ComparisonEditor>>()
 const submitting = ref(false),
@@ -171,6 +174,7 @@ function openHistory(row: Data) {
 /** 切换模式后只展示同类任务。参数对比还要求基准版本一致。 */
 function switchMode(next: typeof mode.value) {
   if (mode.value === next) return
+  if (next === 'search') ids.value = ids.value.filter(id => !kVersions.value.includes(id))
   mode.value = next
   return choose(0)
 }
@@ -238,12 +242,13 @@ function exportCsv() {
     summary(r),
     r.s.n,
     r.s.wins,
+    r.s.ties,
     pct(r.s.accuracy),
     r.s.trainN,
     r.s.trainWins,
     r.s.testN,
     r.s.testWins,
-    profit(r.s),
+    r.rule.btc5K ? '—' : profit(r.s),
   ])
   const quote = (v: unknown) =>
     '"' +
@@ -254,7 +259,7 @@ function exportCsv() {
   download(
     '历史回测-' + rid.value + '.csv',
     [
-      '行情,策略,版本,搜索参数,样本,正确,准确率,前段样本,前段正确,后段样本,后段正确,成本情景U',
+      '行情,策略,版本,搜索参数,样本,正确,单列平盘,准确率,前段样本,前段正确,后段样本,后段正确,成本情景U',
       ...rows.map((row) => row.map(quote).join(',')),
     ].join('\r\n'),
   )
@@ -295,7 +300,7 @@ async function copy(r: Data) {
       <div class="grow" v-if="compare">
         <small>基准策略版本</small>
         <el-select filterable v-model="baseId" aria-label="基准策略版本" @change="choose(0)">
-          <el-option v-for="v in versions" :key="v.id" :value="v.id" :label="label(v)" />
+          <el-option v-for="v in adjustable" :key="v.id" :value="v.id" :label="label(v)" />
         </el-select>
       </div>
       <div class="grow" v-else>
@@ -308,9 +313,10 @@ async function copy(r: Data) {
           :max-collapse-tags="2"
           clearable
           placeholder="选择策略"
-          ><el-option v-for="v in versions" :key="v.id" :value="v.id" :label="label(v)"
+          ><el-option v-for="v in search ? adjustable : versions" :key="v.id" :value="v.id" :label="label(v)"
         /></el-select>
       </div>
+      <button v-if="mode === 'regular' && kVersions.length" @click="ids = [...kVersions]">只选 BTC5-K 六项</button>
       <button v-if="!compare" class="primary" @click="submit" :disabled="submitting"><Play />开始{{ search ? '搜索' : '回测' }}</button>
     </div>
     <template v-if="compare && base">
@@ -402,10 +408,11 @@ async function copy(r: Data) {
           </td>
           <td>
             {{ r.s.wins }} / {{ r.s.n
-            }}<small>平 {{ r.s.ties }} · 冲突 {{ r.s.conflicts }} · 缺失 {{ r.s.missing }}</small>
+            }}<small>错误 {{ r.s.n - r.s.wins }} · 冲突 {{ r.s.conflicts }} · 缺失 {{ r.s.missing }}</small>
+            <small v-if="r.rule.btc5K">平盘 {{ r.s.ties }} · 日均 {{ fmt(r.s.n * 86400000 / (request.end - request.start)) }}</small>
           </td>
           <td class="up">
-            <b>{{ pct(r.s.accuracy) }}</b
+            <b>{{ r.rule.btc5K && !r.s.n ? '无样本' : pct(r.s.accuracy) }}</b
             ><small v-if="r.s.wilson"
               >95% 区间<br />{{ pct(r.s.wilson[0]) }} – {{ pct(r.s.wilson[1]) }}</small
             >
@@ -420,7 +427,7 @@ async function copy(r: Data) {
           </td>
           <td>{{ pct(r.s.coverage) }}</td>
           <td>{{ r.s.maxWin }} / {{ r.s.maxLoss }}</td>
-          <td>{{ profit(r.s) }}</td>
+          <td>{{ r.rule.btc5K ? '—' : profit(r.s) }}</td>
         </tr>
       </tbody>
     </table>
@@ -428,7 +435,7 @@ async function copy(r: Data) {
     <Pager :info="list.pager" />
     <p class="hint">
       仅按已收盘永续 K
-      线方向统计。覆盖率按有效窗口计算，平局和双向冲突不计入准确率。成本情景假设正确时每份结算 1
+      线方向统计。BTC5-K 单列平盘，日均按可判定次数折算，其他策略平盘计为错误。双向冲突不计入准确率。成本情景假设正确时每份结算 1
       U，未使用实际成交报价。
     </p>
     </template>

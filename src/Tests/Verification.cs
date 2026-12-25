@@ -59,17 +59,37 @@ public class Verification
         Assert.Equal(3m, all.Last().Down.Leaves().First().Value);
     }
     [Fact]
-    public void 目标线只用于结算且平局排除()
+    public void 目标线只用于结算且平盘计入连错()
     {
         var a = Flat(); var r = Engine.Templates()[5];
         for (int i = 0; i < a.Length; i++) a[i] = a[i] with { Buy = 1 };
         var samples = Research.Samples(a, [], 0, long.MaxValue);
-        var score = Research.Evaluate(samples, r, 0)["全部"];
-        Assert.Equal(3, score.Ties); Assert.Equal(0, score.N); Assert.Null(score.Accuracy);
+        var score = Research.Evaluate(samples, r, samples[1].Frame.Target)["全部"];
+        Assert.Equal(0, score.Ties); Assert.Equal(3, score.N); Assert.Equal(0m, score.Accuracy);
+        Assert.Equal(3, score.MaxLoss); Assert.Equal(1m, score.Coverage);
+        Assert.Equal(1, score.TrainN); Assert.Equal(2, score.TestN);
         a[^1] = a[^1] with { C = 101, Buy = 19 };
         var after = Research.Samples(a, [], 0, long.MaxValue);
         Assert.Equal(samples[^1].Frame.Values, after[^1].Frame.Values);
         Assert.Equal(1, Research.Evaluate(after, r, 0)["全部"].Wins);
+    }
+    [Theory]
+    [InlineData(0.4, 1)]
+    [InlineData(2.1, -1)]
+    public void 平盘使两个预测方向都判错并中断连对(decimal ratio, int direction)
+    {
+        var frame = new Frame(0, "震荡", new() { ["r"] = ratio });
+        var rule = Engine.Templates()[5];
+        Assert.Equal(direction, rule.Predict(frame));
+        Sample[] samples = [new(frame, direction), new(frame, 0), new(frame, direction)];
+        var score = Research.Evaluate(samples, rule, 0)["震荡"];
+        Assert.Equal(3, score.N);
+        Assert.Equal(2, score.Wins);
+        Assert.Equal(1, score.MaxWin);
+        Assert.Equal(1, score.MaxLoss);
+        var conflict = Research.Evaluate(samples, rule with { Up = new(">", "r", 0), Down = new(">", "r", 0) }, 0)["全部"];
+        Assert.Equal(3, conflict.Conflicts);
+        Assert.Equal(0, conflict.N);
     }
     [Fact]
     public void 三十天逐策略回归_提供本地数据时运行()

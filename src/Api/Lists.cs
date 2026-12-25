@@ -13,6 +13,7 @@ sealed class ListQuery
     public string? Kind { get; init; }
     public int? Version { get; init; }
     public long? Id { get; init; }
+    public long? Target { get; init; }
 }
 
 /// <summary>各查询只拼接代码内的 SQL 片段；关键字、时间、分类与分页参数全部绑定。</summary>
@@ -20,12 +21,30 @@ static class Lists
 {
     /// <summary>交易记录只返回展示字段，支持按来源、状态、下单时间、策略及官方编号查询。</summary>
     public static object Orders([AsParameters] ListQuery query) => Read(query, """
-        o.id,o.created,o.target,o.live,o.origin,o.reasons,o.direction,o.amount,o.price,o.shares,o.fee,
-        o.status,o.external_order,o.detail,o.filled_amount,o.filled_shares,o.payout,o.resolved,o.topic
+        o.id,o.created,o.target,o.live,o.origin,o.version_id,o.reasons,o.direction,o.amount,o.price,o.shares,o.fee,
+        o.status,o.external_order,o.detail,o.filled_amount,o.filled_shares,o.payout,o.resolved,o.topic,
+        o.quoted_at,o.start_price,o.end_price,o.is_followup,o.min_shares,o.attempt_no,o.retry_of,o.retry_state,
+        o.retry_due,o.retry_id,o.failure_code,o.failure_reason,
+        (SELECT COUNT(*) FROM prediction_orders f WHERE f.retry_of=o.id) AS retry_count,
+        (SELECT MAX(f.id) FROM prediction_orders f WHERE f.retry_of=o.id) AS retry_order_id
         """, "prediction_orders o", "o.created", "o.id", """
         (@kind='' OR o.origin=@kind OR IF(o.live,'live','paper')=@kind)
+        AND (@version IS NULL OR o.version_id=@version)
         AND (@status='' OR o.status=@status)
         AND (@q='' OR LOCATE(LOWER(@q),LOWER(CONCAT_WS(' ',o.id,o.reasons,o.external_order,o.detail,IF(o.direction=1,'上涨','下跌'))))>0)
+        """);
+
+    /// <summary>自动下单监控历史。事件按目标、策略和币安订单关联，保留失败重试的完整轨迹。</summary>
+    public static object MonitorHistory([AsParameters] ListQuery query) => Read(query, """
+        e.id,e.target,e.created,e.live,e.version_id,e.direction,e.event,e.detail,e.price,e.minimum,e.profit_pct,
+        e.order_id,e.external_order,e.failure_code,e.failure_reason,e.is_followup,
+        v.definition->>'$.name' name,v.rev
+        """, "prediction_monitor_events e LEFT JOIN versions v ON v.id=e.version_id", "e.created", "e.id", """
+        (@kind='' OR e.event=@kind)
+        AND (@version IS NULL OR e.version_id=@version)
+        AND (@target IS NULL OR e.target=@target)
+        AND (@q='' OR LOCATE(LOWER(@q),LOWER(CONCAT_WS(' ',e.target,e.version_id,e.detail,e.external_order,
+            e.failure_code,e.failure_reason,v.definition->>'$.name')))>0)
         """);
 
     /// <summary>回测记录可按任务编号、策略名、版本、回测类型和进度筛选。</summary>
@@ -43,14 +62,32 @@ static class Lists
 
     /// <summary>按窗口分页。同一窗口多个策略命中只返回一次，版本和对错条件约束同一条命中。</summary>
     public static object Signals([AsParameters] ListQuery query) => Read(query,
-        "d.*", "decisions d", "d.target", "d.target", $"""
+        "d.*,o.status queue_status", "decisions d LEFT JOIN outbox o ON o.target=d.target AND o.kind='signal'", "d.target", "d.target", $"""
         d.symbol=@symbol AND d.period_ms=@step AND
         EXISTS(SELECT 1 FROM signals s JOIN versions v ON v.id=s.version_id
-            WHERE s.symbol=d.symbol AND s.period_ms=d.period_ms AND s.target=d.target
+            WHERE s.symbol=d.symbol AND s.period_ms=d.period_ms AND s.target=d.target AND s.direction<>0
             AND (@version IS NULL OR s.version_id=@version)
             AND (@status='' OR ({Reporting.Outcome})=@status)
             AND (@q='' OR LOCATE(@q,d.reason)>0 OR LOCATE(LOWER(@q),LOWER(v.definition->>'$.name'))>0))
         """, 50);
+
+    /// <summary>以目标起点作为窗口 ID，也可读取未触发的 BTC5-K 记录。结算只取永续代理。</summary>
+    public static IResult Signal(long id)
+    {
+        using var db = Store.Open();
+        var row = db.QuerySingleOrDefault("""
+            SELECT d.*,o.id message_id,o.status queue_status,o.expires
+            FROM decisions d LEFT JOIN outbox o ON o.target=d.target AND o.kind='signal'
+            WHERE d.symbol=@symbol AND d.period_ms=@step AND d.target=@id
+            """, new { id, symbol = Engine.Symbol, step = Engine.Step });
+        return row == null ? Results.NotFound() : Results.Ok(new
+        {
+            targetStartMs = id, targetEndMs = id + Engine.Step, settlementSource = "USDT_PERPETUAL",
+            row.outcome, row.open_price, row.close_price, row.settled, row.reason, row.body,
+            row.message_id, row.queue_status, row.expires,
+            hits = Store.Read<Hit[]>((string)row.hits), snapshot = Store.Read<System.Text.Json.JsonElement>((string)row.snapshot)
+        });
+    }
 
     // 历史超时仅在展示时重分类，不修改原始日志或重新入队。
     private const string WechatState = """
@@ -100,6 +137,7 @@ static class Lists
             input.Start,
             input.End,
             input.Id,
+            input.Target,
             input.Version,
             q,
             size,

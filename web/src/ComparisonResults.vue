@@ -36,10 +36,10 @@ function exportRows() {
   const records = list.all.map(r => [
     r.name,r.params,r.stats.hits,r.score.n,r.score.wins,r.score.n-r.score.wins,pct(r.score.accuracy),pct(r.error),
     r.score.maxLoss,fmt(r.stats.perDay),r.stats.quietWindows*5,date(r.stats.quietStart,true),
-    pct(r.train),pct(r.test),r.score.ties,r.score.conflicts,r.score.missing,date(props.request.start,true),date(props.request.end,true),
+    pct(r.train),pct(r.test),r.score.conflicts,r.score.missing,date(props.request.start,true),date(props.request.end,true),
   ].map(v => '"' + String(v).replaceAll('"','""') + '"').join(','))
   download('参数对比-'+props.id+'.csv',[
-    '方案,参数,触发,可判定,正确,错误,正确率,错误率,最长连错,日均触发,最长未触发分钟,未触发起点,前半段正确率,后半段正确率,平局,冲突,缺指标,开始,结束不含',
+    '方案,参数,触发,可判定,正确,错误,正确率,错误率,最长连错,日均触发,最长未触发分钟,未触发起点,前半段正确率,后半段正确率,冲突,缺指标,开始,结束不含',
     ...records,
   ].join('\r\n'))
 }
@@ -68,7 +68,7 @@ function exportRows() {
             <td><b>{{ r.name }}</b><small>{{ r.params }}</small></td>
             <td><b>{{ r.stats.hits }}</b>
               <div class="track"><i :style="{ width: 100*r.stats.hits/maxHits+'%' }" /></div>
-              <small>平 {{ r.score.ties }} · 冲突 {{ r.score.conflicts }} · 缺 {{ r.score.missing }}</small>
+              <small>冲突 {{ r.score.conflicts }} · 缺 {{ r.score.missing }}</small>
             </td>
             <td>
               <b class="up">{{ pct(r.score.accuracy) }}</b> / <b class="down">{{ pct(r.error) }}</b>
@@ -84,7 +84,7 @@ function exportRows() {
     </div>
     <p v-if="!list.rows.length" class="empty">没有匹配的方案</p>
     <Pager :info="list.pager" compact />
-    <p class="hint">单窗口触发计一次，平局和双向冲突不计入正确率和错误率。日均按所选时长折算，最长未触发只累计连续有效的未命中窗口。前后半段按时间划分，样本少时请谨慎比较。</p>
+    <p class="hint">单窗口触发计一次，平盘计为错误，双向冲突不计入正确率和错误率。日均按所选时长折算，最长未触发只累计连续有效的未命中窗口。前后半段按时间划分，样本少时请谨慎比较。</p>
   </div>
 </template>
 <style scoped>

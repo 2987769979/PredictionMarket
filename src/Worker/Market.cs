@@ -42,6 +42,8 @@ public sealed class Market(ILogger<Market> logger) : BackgroundService
 
     /// <summary>解析交易所字符串数值，保留原始精度。</summary>
     private static decimal D(JsonElement el) => decimal.Parse(el.ToString(), NumberStyles.Float, CultureInfo.InvariantCulture);
+    private static decimal? Quote(JsonElement el) =>
+        decimal.TryParse(el.ToString(), NumberStyles.Float, CultureInfo.InvariantCulture, out var q) && q >= 0 ? q : null;
     /// <summary>使用最终收盘标记过滤流式数据，任何断线都执行有界退避。</summary>
     private async Task Stream(string venue, string address, CancellationToken ct)
     {
@@ -80,7 +82,7 @@ public sealed class Market(ILogger<Market> logger) : BackgroundService
                     using var db = Store.Open();
                     if (closed) db.WriteBars([new Bar{Venue=venue,T=k.GetProperty("t").GetInt64(),
                         O=D(k.GetProperty("o")),H=D(k.GetProperty("h")),L=D(k.GetProperty("l")),C=D(k.GetProperty("c")),
-                        Volume=D(k.GetProperty("q")),Buy=D(k.GetProperty("Q")),Trades=k.GetProperty("n").GetInt64(),Received=now,Source="ws"}]);
+                        Volume=k.TryGetProperty("q", out var q) ? Quote(q) : null,Buy=D(k.GetProperty("Q")),Trades=k.GetProperty("n").GetInt64(),Received=now,Source="ws"}]);
                     db.Put("stream" + venue, Store.Pack(new { now, price = D(k.GetProperty("c")), eventTime = root.GetProperty("E").GetInt64() }));
                     last = now; retry = 1;
                 }
@@ -128,7 +130,7 @@ public sealed class Market(ILogger<Market> logger) : BackgroundService
                     using var data = JsonDocument.Parse(await Http.GetStringAsync(url, ct));
                     var now = Engine.Now;
                     var items = data.RootElement.EnumerateArray().Where(x => x[0].GetInt64() + Engine.Step <= end && x[6].GetInt64() < now - 500)
-                    .Select(x => new Bar { Venue = venue, T = x[0].GetInt64(), O = D(x[1]), H = D(x[2]), L = D(x[3]), C = D(x[4]), Volume = D(x[7]), Buy = D(x[10]), Trades = x[8].GetInt64(), Received = now }).ToArray();
+                    .Select(x => new Bar { Venue = venue, T = x[0].GetInt64(), O = D(x[1]), H = D(x[2]), L = D(x[3]), C = D(x[4]), Volume = Quote(x[7]), Buy = D(x[10]), Trades = x[8].GetInt64(), Received = now }).ToArray();
                     using var db = Store.Open();
                     db.WriteBars(items); db.Put("rest" + venue, now.ToString());
                     start = until;
